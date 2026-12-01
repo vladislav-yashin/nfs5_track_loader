@@ -256,6 +256,17 @@ impl Pipeline {
             return Ok(());
         }
         let saved = unsafe { State::capture(self.context) };
+        // The run is a separate function so the capture is given back on every
+        // path, including a failed map in the middle of the batch: an early
+        // return here would leak the references `capture` took and leave our
+        // bindings in the driver's context.
+        let result = unsafe { self.run(draws, settings) };
+        unsafe { saved.restore(self.context) };
+        result
+    }
+
+    /// Draws every bucket of a prepared run. The caller owns the state capture.
+    unsafe fn run(&self, draws: &[Draw<'_>], settings: &Settings) -> Result<(), String> {
         for draw in draws {
             unsafe {
                 self.upload(draw.bucket)?;
@@ -284,7 +295,6 @@ impl Pipeline {
                     .draw_indexed(draw.bucket.indices().len() as u32, 0, 0);
             }
         }
-        unsafe { saved.restore(self.context) };
         Ok(())
     }
 
@@ -494,6 +504,8 @@ struct State {
     blend: Com,
     blend_factor: [f32; 4],
     blend_mask: u32,
+    depth_stencil: Com,
+    stencil_reference: u32,
 }
 
 impl State {
@@ -504,6 +516,7 @@ impl State {
             unsafe { context.ia_get_vertex_buffer() };
         let (index_buffer, index_format, index_offset) = unsafe { context.ia_get_index_buffer() };
         let (blend, blend_factor, blend_mask) = unsafe { context.om_get_blend_state() };
+        let (depth_stencil, stencil_reference) = unsafe { context.om_get_depth_stencil_state() };
         Self {
             layout: unsafe { context.ia_get_input_layout() },
             vertex_buffer,
@@ -522,6 +535,8 @@ impl State {
             blend,
             blend_factor,
             blend_mask,
+            depth_stencil,
+            stencil_reference,
         }
     }
 
@@ -542,6 +557,7 @@ impl State {
             context.ps_set_shader_resource(self.shader_resource);
             context.ps_set_sampler(self.sampler);
             context.om_set_blend_state_with(self.blend, self.blend_factor, self.blend_mask);
+            context.om_set_depth_stencil_state_with(self.depth_stencil, self.stencil_reference);
         }
         for object in [
             self.layout,
@@ -554,6 +570,7 @@ impl State {
             self.shader_resource,
             self.sampler,
             self.blend,
+            self.depth_stencil,
         ] {
             unsafe { object.release() };
         }
@@ -1006,6 +1023,17 @@ mod tests {
         // A state of our own that the draw must not disturb: nothing bound in IA
         // or either shader stage, a distinguishing blend state, and this target.
         let foreign_blend = unsafe { device.device.create_blend_state(&blended()) }.expect("blend");
+        // A depth state of its own, with no depth write and a different stencil
+        // reference, so a leaked one is visible.
+        let foreign_depth = unsafe {
+            device
+                .device
+                .create_depth_stencil_state(&d3d11::DepthStencilDesc {
+                    depth_write_mask: 0,
+                    ..d3d11::DepthStencilDesc::default()
+                })
+        }
+        .expect("depth state");
         target.begin(device.context);
         unsafe {
             device.context.ia_set_input_layout(Com::NULL);
@@ -1020,6 +1048,9 @@ mod tests {
             device.context.ps_set_shader_resource(Com::NULL);
             device.context.ps_set_sampler(Com::NULL);
             device.context.om_set_blend_state(foreign_blend);
+            device
+                .context
+                .om_set_depth_stencil_state_with(foreign_depth, 3);
         }
 
         let bucket = buckets(&[(1, Class::Blended, &first)]).remove(0);
@@ -1076,6 +1107,20 @@ mod tests {
             assert_eq!(blend, foreign_blend, "the blend state was not restored");
             blend.release();
 
+            // The class decides the depth state per bucket, so leaving ours in
+            // place would change how the driver's own geometry writes depth for
+            // the rest of the frame.
+            let (depth_state, stencil_reference) = device.context.om_get_depth_stencil_state();
+            assert_eq!(
+                depth_state, foreign_depth,
+                "the depth-stencil state was not restored"
+            );
+            assert_eq!(
+                stencil_reference, 3,
+                "the stencil reference was not restored"
+            );
+            depth_state.release();
+
             let (colour, depth) = device.context.om_get_render_targets();
             assert_eq!(colour, target.colour_view, "the render target was changed");
             assert_eq!(depth, target.depth_view, "the depth target was changed");
@@ -1085,6 +1130,7 @@ mod tests {
 
         unsafe {
             foreign_blend.release();
+            foreign_depth.release();
             pipeline.release();
             view.release();
         }

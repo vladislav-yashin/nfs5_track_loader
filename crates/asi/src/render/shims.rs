@@ -83,8 +83,16 @@ const TRACE_CALL_INTERVAL: u64 = 4096;
 const TRACE_FLUSH_INTERVAL: Duration = Duration::from_millis(1000);
 /// How long a gap in the traffic separates two race sessions.
 const TRACE_SESSION_GAP: Duration = Duration::from_secs(8);
-/// Set once the upload argument chosen as the pixel buffer has been reported.
-static UPLOAD_ARGUMENT_REPORTED: AtomicBool = AtomicBool::new(false);
+/// Which argument of the upload was last reported as holding the pixels.
+static UPLOAD_ARGUMENT_CHOICE: AtomicU32 = AtomicU32::new(0);
+/// Set once a submission naming an unreadable span has been reported.
+static UNREADABLE_SUBMISSION_REPORTED: AtomicBool = AtomicBool::new(false);
+/// Set once an upload with no readable argument has been reported.
+static UPLOAD_UNREADABLE_REPORTED: AtomicBool = AtomicBool::new(false);
+/// The upload.s pixel buffer was its second argument.
+const SECOND_ARGUMENT: u32 = 1;
+/// The upload.s pixel buffer was its third argument.
+const THIRD_ARGUMENT: u32 = 2;
 /// Set once a failed write has been reported.
 static TRACE_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 /// Set once the taken-over page has been logged.
@@ -158,17 +166,80 @@ unsafe fn prepare() {
     let _ = unsafe { BATCHER.get() }.get_or_insert_with(new_batcher);
 }
 
+/// Why one dispatch entry is not replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The address is outside the table the guard covers.
+    OutsideTheTable,
+    /// The entry holds nothing.
+    Empty,
+    /// The entry does not hold the export the loaded plug-in resolves for it.
+    NotTheExport { found: u32, expected: Option<u32> },
+}
+
+impl Refusal {
+    /// One log clause, naming the entry that caused it.
+    fn reason(self) -> String {
+        match self {
+            Self::OutsideTheTable => "it is outside the dispatch table".to_owned(),
+            Self::Empty => "it is empty in the dispatch table".to_owned(),
+            Self::NotTheExport { found, expected } => {
+                let expected = expected.map_or_else(
+                    || "no such export".to_owned(),
+                    |value| format!("{value:#010X}"),
+                );
+                format!("it holds {found:#010X} where the plug-in exports {expected}")
+            }
+        }
+    }
+}
+
+/// Whether one table entry may be replaced.
+///
+/// The entry has to be inside the table, non-empty, and hold the export the
+/// plug-in currently resolves for that name. The last condition is what makes a
+/// second install safe: `THRASH_opendll` refills the table with the raw exports
+/// of the module it just loaded, so a stale comparison against a previous load
+/// would rewrite an entry that no longer means what we think it means.
+fn may_replace(address: usize, current: u32, expected: Option<u32>) -> Result<(), Refusal> {
+    if !(slots::BASE..=slots::END).contains(&address) {
+        return Err(Refusal::OutsideTheTable);
+    }
+    if current == 0 {
+        return Err(Refusal::Empty);
+    }
+    match expected {
+        Some(expected) if expected == current => Ok(()),
+        // A plug-in that does not resolve the name at all is not this build's
+        // interface; refusing is the only honest answer.
+        None => Err(Refusal::NotTheExport {
+            found: current,
+            expected: None,
+        }),
+        Some(expected) => Err(Refusal::NotTheExport {
+            found: current,
+            expected: Some(expected),
+        }),
+    }
+}
+
 /// Replaces the entries this build draws through, reading each current value
 /// first.
 ///
+/// `resolve` returns the address the plug-in that is loaded *now* exports for a
+/// name, so every entry is checked against the current load. The write is
+/// repeatable for that reason: `THRASH_opendll` refilling the table with raw
+/// exports is repaired by calling this again, which is what the driver does when
+/// it sees the plug-in loaded a second time.
+///
 /// # Safety
 ///
-/// Must be called once, after the table verified against the plug-in's exports.
-pub unsafe fn install() {
-    if INSTALLED.swap(true, Ordering::SeqCst) {
-        return;
+/// Must be called on the render thread, after the table verified against the
+/// plug-in's exports.
+pub unsafe fn install(resolve: impl Fn(&str) -> Option<u32>) -> bool {
+    if !INSTALLED.swap(true, Ordering::SeqCst) {
+        unsafe { prepare() };
     }
-    unsafe { prepare() };
     let replacements: [(usize, usize, &AtomicUsize, &str); 13] = [
         (
             slots::SET_STATE,
@@ -252,22 +323,19 @@ pub unsafe fn install() {
 
     let mut replaced = 0_u32;
     for (address, replacement, original, name) in replacements {
-        // The table lives inside the verified image; refuse anything outside the
-        // range the guard covers rather than writing to a stale address.
-        if !(slots::BASE..=slots::END).contains(&address) {
+        let current = unsafe { patch::read_u32(address) };
+        let expected = slots::SLOTS
+            .iter()
+            .find(|slot| slot.address == address)
+            .and_then(|slot| resolve(&slot.export()));
+        if let Err(refusal) = may_replace(address, current, expected) {
             log::error(format!(
-                "{name} is at {address:#010X}, outside the dispatch table; not replaced"
+                "{name} at {address:#010X} is not replaced: {}",
+                refusal.reason()
             ));
             continue;
         }
-        let current = unsafe { patch::read_u32(address) } as usize;
-        if current == 0 {
-            log::error(format!(
-                "{name} is empty in the dispatch table; not replaced"
-            ));
-            continue;
-        }
-        original.store(current, Ordering::SeqCst);
+        original.store(current as usize, Ordering::SeqCst);
         // The table is engine data in the verified image, not code.
         unsafe { patch::write_u32(address, replacement as u32) };
         replaced += 1;
@@ -280,9 +348,11 @@ pub unsafe fn install() {
     // patchable table on the strength of this call alone.
     if replaced == 0 {
         log::error("acceleration is refused: no dispatch entry could be replaced");
-        return;
+        REPLACED.store(0, Ordering::SeqCst);
+        return false;
     }
     REPLACED.store(replaced, Ordering::SeqCst);
+    true
 }
 
 /// `true` when at least one dispatch entry was actually replaced.
@@ -364,9 +434,12 @@ fn trace_directories() -> Vec<std::path::PathBuf> {
 /// The schedule is a second of wall clock, not a call count alone: a race of a
 /// few thousand material calls would otherwise keep the whole lap in memory until
 /// the process ended, which is exactly the case a play-and-quit session hits.
-/// Being called from `pageflip` as well means the file is refreshed every frame
-/// the schedule allows, whether or not the engine is driving materials.
-unsafe fn flush_trace_if_due(calls: u64) {
+///
+/// `calls` is the traffic counter when a material call drove this, and `None` from
+/// the frame boundary, where only the clock may decide: a page flip happens sixty
+/// times a second, and rewriting the whole file that often would cost more than
+/// the trace is worth.
+unsafe fn flush_trace_if_due(calls: Option<u64>) {
     if unsafe { TRACE.get() }.is_none() {
         return;
     }
@@ -378,9 +451,8 @@ unsafe fn flush_trace_if_due(calls: u64) {
         trace.finish_session();
     }
     let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
-    if calls.is_multiple_of(TRACE_CALL_INTERVAL)
-        || elapsed >= TRACE_FLUSH_INTERVAL.as_millis() as u64
-    {
+    let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
+    if by_calls || elapsed >= TRACE_FLUSH_INTERVAL.as_millis() as u64 {
         unsafe { write_trace() };
     }
 }
@@ -406,7 +478,7 @@ unsafe extern "system" fn set_state(id: u32, value: u32) {
     } else {
         0
     };
-    unsafe { flush_trace_if_due(calls) };
+    unsafe { flush_trace_if_due(Some(calls)) };
     let original = ORIGINAL_SET_STATE.load(Ordering::SeqCst);
     if original != 0 {
         let call: SetStateFn = unsafe { core::mem::transmute(original) };
@@ -429,7 +501,7 @@ unsafe extern "system" fn get_state(id: u32) -> u32 {
     } else {
         0
     };
-    unsafe { flush_trace_if_due(calls) };
+    unsafe { flush_trace_if_due(Some(calls)) };
     value
 }
 
@@ -476,6 +548,11 @@ unsafe extern "system" fn window(handle: u32) -> i32 {
 /// The rectangle is in logical coordinates, which is the second source for the
 /// frame size and the key that tells the two views apart in a batched frame.
 unsafe extern "system" fn clip(left: i32, top: i32, right: i32, bottom: i32) -> i32 {
+    // A clip change is a new pass: the recorded mirror session clips a 720x252
+    // rectangle at (918, 0) inside the same frame, so geometry held from the
+    // previous clip would be drawn under this pass's viewport and land in the
+    // mirror. Whatever is pending belongs to the pass that is ending.
+    unsafe { flush_frame("clip change") };
     unsafe { FRAME.get() }.observe_clip(Clip::new(left, top, right, bottom));
     let original = ORIGINAL_CLIP.load(Ordering::SeqCst);
     if original == 0 {
@@ -579,16 +656,24 @@ unsafe fn pixel_argument(handle: u32, first: u32, second: u32) -> Option<*const 
     if bytes == 0 {
         return None;
     }
-    for (name, value) in [("second", second), ("third", first)] {
+    // The declaration is unverified, so both candidates are offered. The labels
+    // follow the C signature `tupdate( handle, second, third )`.
+    for (label, value) in [("second", first), ("third", second)] {
         let pointer = value as usize;
         // A small integer is a level, a stride or a format, never a buffer.
         if pointer < MINIMUM_UPLOAD_POINTER {
             continue;
         }
         if crate::iat::is_readable(pointer, bytes) {
-            if !UPLOAD_ARGUMENT_REPORTED.swap(true, Ordering::SeqCst) {
+            // Reported whenever the choice changes rather than once, so a page
+            // that first failed the probe still says which argument worked.
+            let choice = match label {
+                "second" => SECOND_ARGUMENT,
+                _ => THIRD_ARGUMENT,
+            };
+            if UPLOAD_ARGUMENT_CHOICE.swap(choice, Ordering::SeqCst) != choice {
                 log::info(format!(
-                    "page {handle}: the upload's pixel buffer is its {name} argument at \
+                    "page {handle}: the upload's pixel buffer is its {label} argument at \
                      {pointer:#010X} ({bytes} bytes); the argument order of tupdate@12 is \
                      recorded as an open question until the disassembly confirms it"
                 ));
@@ -596,7 +681,7 @@ unsafe fn pixel_argument(handle: u32, first: u32, second: u32) -> Option<*const 
             return Some(pointer as *const u8);
         }
     }
-    if !UPLOAD_ARGUMENT_REPORTED.swap(true, Ordering::SeqCst) {
+    if !UPLOAD_UNREADABLE_REPORTED.swap(true, Ordering::SeqCst) {
         log::warn(format!(
             "page {handle}: neither argument of the upload is a readable buffer of {bytes} \
              bytes, so the page pixels are not captured; geometry on it is forwarded"
@@ -628,7 +713,7 @@ unsafe extern "system" fn tfree(handle: u32) -> i32 {
 /// frame, so it is drawn now, and the counters are reported on the same clock.
 unsafe extern "system" fn page_flip() -> i32 {
     unsafe { flush_frame("pageflip") };
-    unsafe { flush_trace_if_due(0) };
+    unsafe { flush_trace_if_due(None) };
     unsafe { report_stats() };
     let original = ORIGINAL_PAGE_FLIP.load(Ordering::SeqCst);
     if original == 0 {
@@ -790,8 +875,25 @@ unsafe fn absorb(
     if referenced == 0 || referenced > calls::MAX_VERTICES {
         return false;
     }
-    let vertex_bytes =
-        unsafe { core::slice::from_raw_parts(vertices, calls::MAX_VERTICES * stride as usize) };
+    // The engine's pointers are only trusted once the operating system says the
+    // spans are readable: a wrong count or a stale staging pointer would
+    // otherwise become an out-of-bounds read in the middle of the render thread.
+    let vertex_span = calls::MAX_VERTICES * stride as usize;
+    if !crate::iat::is_readable(vertices as usize, vertex_span)
+        || (!indices.is_null()
+            && !crate::iat::is_readable(indices as usize, referenced * core::mem::size_of::<i32>()))
+    {
+        if !UNREADABLE_SUBMISSION_REPORTED.swap(true, Ordering::SeqCst) {
+            log::warn(format!(
+                "{}: a submission of {count} names a span that is not readable; it is forwarded \
+                 rather than read",
+                caller.name
+            ));
+        }
+        unsafe { note_forwarded(topology, count) };
+        return false;
+    }
+    let vertex_bytes = unsafe { core::slice::from_raw_parts(vertices, vertex_span) };
     let index_slice = if indices.is_null() {
         None
     } else {
@@ -808,7 +910,7 @@ unsafe fn absorb(
                         rejection.reason()
                     ));
                 }
-                unsafe { note_forwarded(Topology::Mesh, count) };
+                unsafe { note_forwarded(topology, count) };
                 return false;
             }
         };
@@ -818,6 +920,22 @@ unsafe fn absorb(
         class: texture.class,
         clip: current_clip(),
     };
+    // One line per submission, behind the material trace switch: it is what tells
+    // a recorded lap whether the engine interleaves pages within a frame, which is
+    // the question the batching policy turns on.
+    if unsafe { TRACE.get() }.is_some() && log::trace_enabled() {
+        log::trace(format!(
+            "submission page {} as {} from {}: {} triangle(s), clip [{}, {}, {}, {}]",
+            key.page,
+            key.class.word(),
+            caller.name,
+            batch.triangles(),
+            key.clip[0],
+            key.clip[1],
+            key.clip[2],
+            key.clip[3]
+        ));
+    }
     let Some(batcher) = unsafe { BATCHER.get() }.as_mut() else {
         return false;
     };
@@ -1367,6 +1485,60 @@ mod tests {
         let forwarded = FORWARDED.lock().expect("not poisoned").clone();
         assert_eq!(forwarded.draw.len(), 1);
         assert_eq!(forwarded.draw[0].0, 1);
+    }
+
+    #[test]
+    fn the_first_install_replaces_an_entry_that_holds_the_export() {
+        let address = slots::SET_STATE;
+        assert_eq!(may_replace(address, 0x1234_5678, Some(0x1234_5678)), Ok(()));
+    }
+
+    #[test]
+    fn a_second_install_replaces_a_refilled_table() {
+        // `THRASH_opendll` refills the table with the raw exports of the module it
+        // just loaded, which is a different address after a second load. The same
+        // write has to accept it, or acceleration would die silently on a reload.
+        let address = slots::DRAW_TRIMESH;
+        assert_eq!(
+            may_replace(address, 0x2222_0000, Some(0x2222_0000)),
+            Ok(()),
+            "the refilled entry is the new module.s export"
+        );
+    }
+
+    #[test]
+    fn an_entry_that_is_not_the_loaded_export_is_refused() {
+        let address = slots::DRAW_TRISTRIP;
+        // The table still holds the previous module.s export.
+        assert_eq!(
+            may_replace(address, 0x1111_0000, Some(0x2222_0000)),
+            Err(Refusal::NotTheExport {
+                found: 0x1111_0000,
+                expected: Some(0x2222_0000),
+            })
+        );
+        // The plug-in does not resolve the name at all.
+        assert!(matches!(
+            may_replace(address, 0x1111_0000, None),
+            Err(Refusal::NotTheExport { .. })
+        ));
+        // An empty entry, and one outside the table the guard covers.
+        assert_eq!(
+            may_replace(address, 0, Some(0x2222_0000)),
+            Err(Refusal::Empty)
+        );
+        assert_eq!(
+            may_replace(0x006B_D900, 0x2222_0000, Some(0x2222_0000)),
+            Err(Refusal::OutsideTheTable)
+        );
+        assert!(
+            Refusal::NotTheExport {
+                found: 1,
+                expected: None,
+            }
+            .reason()
+            .contains("no such export")
+        );
     }
 
     #[test]

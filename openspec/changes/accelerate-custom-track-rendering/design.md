@@ -207,3 +207,29 @@ page flip, so the file is current while the race runs. The game directory is tri
 temporary directory second, and a write that fails both is reported once and costs nothing else. The
 analyser reads either two sections of one file or two files, which is what the owner's single session
 with a retail lap and a custom lap produces.
+
+### What is measured, what is inferred, and what is still open
+
+Three claims in this change rest on the recorded evidence rather than on a
+disassembly that is present in the checkout, and they are labelled here so the
+review trail does not have to reconstruct which is which.
+
+- **`drawtristrip@12` arity at `0x005422F5`: unverified.** The evidence file's
+  call-shape snippet for that site shows the count argument only, while the
+  sibling site `0x00543AC2` shows all three. The `DIS/` corpus in which both
+  could be checked is not in the local reference checkout, so this round could
+  not settle it. The code keeps the three-argument reading, because the seven
+  other strip sites in the same four functions all carry three, and because a
+  mismatch is caught rather than trusted: the index span is probed for
+  readability before it is read, a null index pointer is treated as the
+  non-indexed form, and a submission whose spans do not read is forwarded. A
+  verdict either way changes `calls::triangles` and nothing else.
+- **`tupdate@12` argument order: unverified**, as recorded above; the pixel
+  buffer is chosen by a readability probe and the choice is logged.
+- **The engine's page traffic per frame: unmeasured.** Whether the four
+  submission functions interleave pages within one frame is what the batching
+  policy turns on, and it is now answerable from a recorded lap: every absorbed
+  submission writes a trace line naming page handle, class, caller and triangle
+  count. Until a lap says otherwise the batcher assumes interleaving is possible
+  and pays for it - a blended submission ends the opaque run - which is the
+  conservative side of the trade.

@@ -28,6 +28,9 @@
 
 use std::fmt::Write as _;
 
+/// How many finished sessions the file keeps, oldest dropped first.
+const MAX_SESSIONS: usize = 8;
+
 /// Highest object/stage selector the plug-in uses in the high word of an id.
 const MAX_STAGE: usize = 8;
 /// Highest low-word id the plug-in uses.
@@ -391,6 +394,11 @@ impl MaterialTrace {
         }
         let finished = self.snapshot();
         self.finished.push(finished);
+        // A session per race means a long session at the menu could accumulate
+        // sections without bound; the oldest goes first, and the file says so.
+        while self.finished.len() > MAX_SESSIONS {
+            self.finished.remove(0);
+        }
         self.session = self.session.saturating_add(1);
         for entry in self.entries.iter_mut() {
             *entry = Entry::default();

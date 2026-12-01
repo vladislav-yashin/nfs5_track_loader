@@ -226,7 +226,14 @@ unsafe fn finish() {
         );
         return;
     }
-    unsafe { shims::install() };
+    // The resolver is passed in so every entry is checked against the plug-in
+    // that is loaded now: a second `THRASH_opendll` refills the table, and the
+    // same call repairs it.
+    let installed = unsafe { shims::install(resolve) };
+    if !installed {
+        log::error("acceleration is refused: the dispatch table accepted no entry");
+        return;
+    }
     // Everything that decides the mode is known by now, so the session log states
     // it once, from the same function the tests exercise.
     log::info(

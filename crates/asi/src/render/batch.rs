@@ -171,7 +171,11 @@ impl Batcher {
             .last()
             .is_some_and(|bucket| bucket.key.class == Class::Blended && bucket.key != key)
         {
-            ready.extend(self.close_last());
+            // Everything opened before the bucket that is closing has to be drawn
+            // first: a blended bucket is composited onto whatever the frame already
+            // holds, so an opaque bucket that arrived earlier must be in it.
+            let last = self.open.len().saturating_sub(1);
+            ready.extend(self.close_up_to(last));
         }
         if let Some(stored) = self.store(key, submission) {
             ready.extend(stored.closed);
@@ -244,21 +248,18 @@ impl Batcher {
                 self.absorb(index, submission);
                 Some(Stored {
                     triangles,
-                    closed: None,
+                    closed: Vec::new(),
                 })
             }
-            Target::Replace(index) => {
-                let closed = self.replace(index, key, submission);
-                Some(Stored {
-                    triangles,
-                    closed: Some(closed),
-                })
-            }
+            Target::Replace(index) => Some(Stored {
+                triangles,
+                closed: self.replace(index, key, submission),
+            }),
             Target::Open => {
                 self.open_new(key, submission);
                 Some(Stored {
                     triangles,
-                    closed: None,
+                    closed: Vec::new(),
                 })
             }
         }
@@ -341,9 +342,8 @@ impl Batcher {
     ///
     /// Both the closing and the opening are counted: the frame gains a draw
     /// either way.
-    fn replace(&mut self, index: usize, key: Key, submission: &Batch) -> Bucket {
-        let closed = self.open.remove(index);
-        self.stats.draws = self.stats.draws.saturating_add(1);
+    fn replace(&mut self, index: usize, key: Key, submission: &Batch) -> Vec<Bucket> {
+        let closed = self.close_up_to(index);
         self.open_new(key, submission);
         closed
     }
@@ -360,11 +360,20 @@ impl Batcher {
         });
     }
 
-    /// Closes the most recent bucket, which no submission may join later.
-    fn close_last(&mut self) -> Option<Bucket> {
-        let closed = self.open.pop()?;
-        self.stats.draws = self.stats.draws.saturating_add(1);
-        Some(closed)
+    /// Closes every open bucket up to and including `index`, in opening order.
+    ///
+    /// A closed bucket is handed to the caller to draw, and a bucket may only be
+    /// drawn after everything that was opened before it: a blended bucket is
+    /// composited onto what the frame already holds, so an opaque bucket that
+    /// arrived earlier has to be there first. Cut-out buckets stay open across
+    /// non-consecutive runs, which is why this closes a range rather than one
+    /// bucket.
+    fn close_up_to(&mut self, index: usize) -> Vec<Bucket> {
+        let take = (index + 1).min(self.open.len());
+        let later = self.open.split_off(take);
+        let closed = core::mem::replace(&mut self.open, later);
+        self.stats.draws = self.stats.draws.saturating_add(count(closed.len()));
+        closed
     }
 }
 
@@ -372,8 +381,8 @@ impl Batcher {
 struct Stored {
     /// Triangles the bucket now holds from this submission.
     triangles: usize,
-    /// The bucket that had to close to make room, if any.
-    closed: Option<Bucket>,
+    /// The buckets that had to close to make room, in opening order.
+    closed: Vec<Bucket>,
 }
 
 /// Where one submission belongs.
@@ -572,8 +581,11 @@ mod tests {
         // And the blended bucket is the most recent one, so it closes when a
         // different key arrives after it.
         let third = batcher.push(cutout, &mesh(1));
-        assert_eq!(third.ready.len(), 1);
-        assert_eq!(third.ready[0].key(), blended);
+        // Closing the blended bucket closes the opaque one that was opened
+        // before it first, so the frame is composited back to front.
+        assert_eq!(third.ready.len(), 2);
+        assert_eq!(third.ready[0].key(), cutout);
+        assert_eq!(third.ready[1].key(), blended);
         assert_eq!(third.stored_triangles, 1);
     }
 
@@ -730,13 +742,17 @@ mod tests {
             batcher.stats(),
             Stats {
                 buckets: 3,
-                draws: 1,
+                // The blended bucket closes together with the opaque one opened
+                // before it, which is what keeps the frame back to front.
+                draws: 2,
                 absorbed_triangles: 4,
                 forwarded_triangles: 5,
             }
         );
+        // Only the last blended bucket is still open: the earlier two closed
+        // together when the blended key changed.
         let flushed = batcher.flush();
-        assert_eq!(flushed.len(), 2);
+        assert_eq!(flushed.len(), 1);
         assert_eq!(
             batcher.stats(),
             Stats {
@@ -773,5 +789,55 @@ mod tests {
             batcher.stats().draws
         );
         assert_eq!(batcher.open_buckets(), 0);
+    }
+    #[test]
+    fn an_interleaved_frame_is_drawn_back_to_front() {
+        // The engine may interleave an opaque page with a blended one: cut-out, then
+        // blended over it, then the opaque page again. Whatever the order, the
+        // blended layer must never be composited before the surface behind it.
+        let mut batcher = roomy(1024);
+        let opaque = key(7, Class::Cutout);
+        let layer = key(9, Class::Blended);
+        let mut drawn = Vec::new();
+
+        drawn.extend(batcher.push(opaque, &mesh(2)).ready);
+        drawn.extend(batcher.push(layer, &mesh(1)).ready);
+        assert!(
+            drawn.is_empty(),
+            "nothing is drawn while the order still holds"
+        );
+
+        // The opaque page again, after a blended layer. The layer may not be joined
+        // by anything else, so it closes - and with it the opaque bucket opened
+        // before it, which is what keeps the compositing order.
+        drawn.extend(batcher.push(opaque, &mesh(1)).ready);
+        assert_eq!(
+            drawn.iter().map(|b| b.key().page).collect::<Vec<u32>>(),
+            vec![7, 9],
+            "the opaque run is drawn, then the layer"
+        );
+
+        // The rest of the frame: a fresh opaque run and a second layer.
+        drawn.extend(batcher.push(key(11, Class::Blended), &mesh(1)).ready);
+        drawn.extend(batcher.flush());
+
+        let order: Vec<(u32, Class)> = drawn
+            .iter()
+            .map(|bucket| (bucket.key().page, bucket.key().class))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (7, Class::Cutout),
+                (9, Class::Blended),
+                (7, Class::Cutout),
+                (11, Class::Blended),
+            ],
+            "every draw follows submission order: an interleaved layer ends the run"
+        );
+        assert_eq!(drawn[0].triangles(), 2, "the first opaque run");
+        assert_eq!(drawn[1].triangles(), 1);
+        assert_eq!(drawn[2].triangles(), 1, "the second opaque run");
+        assert_eq!(drawn[3].triangles(), 1);
     }
 }

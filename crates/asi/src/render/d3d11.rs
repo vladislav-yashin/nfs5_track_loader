@@ -967,15 +967,26 @@ impl Com {
         unsafe { call(self.0, state.0, factor.as_ptr(), u32::MAX) };
     }
 
-    /// `ID3D11DeviceContext::OMSetDepthStencilState`.
+    /// `ID3D11DeviceContext::OMSetDepthStencilState`, with a zero stencil
+    /// reference.
     ///
     /// # Safety
     ///
     /// `self` must be a live context.
     pub unsafe fn om_set_depth_stencil_state(self, state: Com) {
+        unsafe { self.om_set_depth_stencil_state_with(state, 0) };
+    }
+
+    /// `ID3D11DeviceContext::OMSetDepthStencilState`, restoring the stencil
+    /// reference the driver had set alongside its state object.
+    ///
+    /// # Safety
+    ///
+    /// `self` must be a live context.
+    pub unsafe fn om_set_depth_stencil_state_with(self, state: Com, reference: u32) {
         let call: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) =
             unsafe { self.method(vt::context::OM_SET_DEPTH_STENCIL_STATE) };
-        unsafe { call(self.0, state.0, 0) };
+        unsafe { call(self.0, state.0, reference) };
     }
 
     /// `ID3D11DeviceContext::OMSetBlendState`, restoring the factor and mask the
