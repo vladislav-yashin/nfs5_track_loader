@@ -59,8 +59,36 @@ static ORIGINAL_CLEAR_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// How many dispatch entries were actually replaced.
 static REPLACED: AtomicU32 = AtomicU32::new(0);
-/// The texture the engine selected last, as `settexture` was given it.
+/// The texture the engine selected last, as the plug-in was given it: through
+/// `settexture@4` or through `setstate(1, handle)`, whichever bound it.
 static CURRENT_TEXTURE: AtomicU32 = AtomicU32::new(0);
+/// The smallest value the plug-in accepts as a texture handle.
+///
+/// `THRASH_settexture` and `Driver::SetState` case 1 both end in
+/// `Driver::SetTexture`, which reads a value below 16 as a selector naming the
+/// stage to unbind (0 every stage, 1 stage 0, 2 stage 1) and requires
+/// `handle >= 0x10000` on top of membership in the driver's own handle map
+/// before it binds anything. Provenance: nfs5_enhanced, the owner's repository
+/// (https://github.com/iArtorias/nfs5_enhanced), `drivers/dx11/src/driver.cpp`
+/// (`IsTextureHandle`, `SetTexture`, `SetState`), commit `a6a89826`, retrieved
+/// 2026-12-01.
+const MIN_TEXTURE_HANDLE: u32 = 0x1_0000;
+/// How many distinct values each texture-identity probe keeps per window.
+const SAMPLE_SLOTS: usize = 8;
+/// The values `settexture@4` was called with, and how often.
+static SETTEXTURE_VALUES: [AtomicU32; SAMPLE_SLOTS] = [const { AtomicU32::new(0) }; SAMPLE_SLOTS];
+static SETTEXTURE_COUNTS: [AtomicU32; SAMPLE_SLOTS] = [const { AtomicU32::new(0) }; SAMPLE_SLOTS];
+static SETTEXTURE_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// The values `setstate` was given with id 1, which is the plug-in's other
+/// texture-binding entry, and how often.
+static STATE1_VALUES: [AtomicU32; SAMPLE_SLOTS] = [const { AtomicU32::new(0) }; SAMPLE_SLOTS];
+static STATE1_COUNTS: [AtomicU32; SAMPLE_SLOTS] = [const { AtomicU32::new(0) }; SAMPLE_SLOTS];
+static STATE1_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// The last handles `talloc@20` returned: the other side of the identity
+/// question, printed next to the two value probes.
+const HANDLE_SLOTS: usize = 8;
+static HANDLE_RING: [AtomicU32; HANDLE_SLOTS] = [const { AtomicU32::new(0) }; HANDLE_SLOTS];
+static HANDLE_RING_NEXT: AtomicUsize = AtomicUsize::new(0);
 /// The value `[esp+0x10]` held on entry to the draw shims: the caller of the
 /// forwarder at `FUN_0057D780`, when the submission came through it.
 static CALLER_FRAME: AtomicUsize = AtomicUsize::new(0);
@@ -639,6 +667,17 @@ unsafe extern "system" fn set_state(id: u32, value: u32) {
         0
     };
     unsafe { flush_trace_if_due(Some(calls)) };
+    // The plug-in binds a texture through `setstate(1, handle)` as well as through
+    // `settexture@4`: `Driver::SetState` masks the id to its low word and case 1 is
+    // `SetTexture(value)`, so `1` and `0x10001` are the same request. The engine's
+    // own `settexture@4` call sites are all in the 2D and material helpers, while
+    // the geometry submitters bind nothing, which is why the world's pages arrive
+    // here. Provenance: nfs5_enhanced `drivers/dx11/src/driver.cpp`, commit
+    // `a6a89826`, retrieved 2026-12-01.
+    if (id & 0xFFFF) == 1 {
+        note_texture(value);
+        sample(&STATE1_VALUES, &STATE1_COUNTS, &STATE1_NEXT, value);
+    }
     let original = ORIGINAL_SET_STATE.load(Ordering::SeqCst);
     if original != 0 {
         let call: SetStateFn = unsafe { core::mem::transmute(original) };
@@ -773,6 +812,11 @@ unsafe extern "system" fn talloc(
     }
     let call: TallocFn = unsafe { core::mem::transmute(original) };
     let handle = unsafe { call(width, height, format, first, second) };
+    if handle != 0 {
+        // The other side of the identity question: what the program hands back
+        // here is what a bind has to carry.
+        record_handle(handle);
+    }
     if handle != 0
         && let Some(pages) = unsafe { PAGES.get() }.as_mut()
         && let Some(meta) = pages.allocate(
@@ -939,12 +983,104 @@ unsafe extern "system" fn clear_window() -> i32 {
 
 /// `settexture@4`, observed and forwarded.
 unsafe extern "system" fn set_texture(texture: u32) {
-    CURRENT_TEXTURE.store(texture, Ordering::SeqCst);
+    note_texture(texture);
+    sample(
+        &SETTEXTURE_VALUES,
+        &SETTEXTURE_COUNTS,
+        &SETTEXTURE_NEXT,
+        texture,
+    );
     let original = ORIGINAL_SET_TEXTURE.load(Ordering::SeqCst);
     if original != 0 {
         let call: SetTextureFn = unsafe { core::mem::transmute(original) };
         unsafe { call(texture) };
     }
+}
+
+/// Records the texture the engine now has bound, from either entry.
+///
+/// A value the plug-in reads as an unbind selector clears the selection: the
+/// draw that follows samples nothing this build could take over, and carrying
+/// the previous handle forward would attribute a page the game no longer has
+/// bound.
+fn note_texture(value: u32) {
+    let bound = if value >= MIN_TEXTURE_HANDLE {
+        value
+    } else {
+        0
+    };
+    CURRENT_TEXTURE.store(bound, Ordering::SeqCst);
+}
+
+/// Records one observed value in a fixed-size dedup table per window.
+///
+/// A count of zero marks a free slot, so a recorded zero is a real observation
+/// (`settexture(0)` is how the engine unbinds every stage).
+fn sample(values: &[AtomicU32], counts: &[AtomicU32], next: &AtomicUsize, value: u32) {
+    for index in 0..values.len() {
+        if counts[index].load(Ordering::Relaxed) != 0
+            && values[index].load(Ordering::Relaxed) == value
+        {
+            counts[index].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+    }
+    for index in 0..values.len() {
+        if counts[index].load(Ordering::Relaxed) == 0 {
+            values[index].store(value, Ordering::Relaxed);
+            counts[index].store(1, Ordering::Relaxed);
+            return;
+        }
+    }
+    let index = next.fetch_add(1, Ordering::Relaxed) % values.len();
+    values[index].store(value, Ordering::Relaxed);
+    counts[index].store(1, Ordering::Relaxed);
+}
+
+/// The most frequent values of one probe, as `value x count` clauses.
+fn sample_report(values: &[AtomicU32], counts: &[AtomicU32], limit: usize) -> String {
+    let mut entries: Vec<(u32, u32)> = (0..values.len())
+        .filter_map(|index| {
+            let count = counts[index].load(Ordering::Relaxed);
+            (count != 0).then_some((values[index].load(Ordering::Relaxed), count))
+        })
+        .collect();
+    entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1));
+    entries
+        .iter()
+        .take(limit)
+        .map(|(value, count)| format!("{value:#010X}x{count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Forgets one probe's window, so the next second reports its own traffic.
+fn reset_sample(values: &[AtomicU32], counts: &[AtomicU32], next: &AtomicUsize) {
+    for index in 0..values.len() {
+        values[index].store(0, Ordering::Relaxed);
+        counts[index].store(0, Ordering::Relaxed);
+    }
+    next.store(0, Ordering::Relaxed);
+}
+
+/// Records a handle `talloc@20` returned, keeping the newest few.
+fn record_handle(handle: u32) {
+    let index = HANDLE_RING_NEXT.fetch_add(1, Ordering::Relaxed) % HANDLE_SLOTS;
+    HANDLE_RING[index].store(handle, Ordering::Relaxed);
+}
+
+/// The handles `talloc@20` returned most recently, oldest first.
+fn handle_report() -> String {
+    let mut oldest = HANDLE_RING_NEXT.load(Ordering::Relaxed) % HANDLE_SLOTS;
+    let mut out = Vec::with_capacity(HANDLE_SLOTS);
+    for _ in 0..HANDLE_SLOTS {
+        let handle = HANDLE_RING[oldest].load(Ordering::Relaxed);
+        if handle != 0 {
+            out.push(format!("{handle:#010X}"));
+        }
+        oldest = (oldest + 1) % HANDLE_SLOTS;
+    }
+    out.join(", ")
 }
 
 /// `drawtrimesh@12`, with the caller's return address.
@@ -1631,6 +1767,20 @@ unsafe fn report_stats() {
     if !misses.is_empty() {
         log::trace(format!("attribution misses: {misses}"));
     }
+    // The two id spaces, side by side: the values the engine binds with, from both
+    // of the plug-in's texture entries, next to the handles `talloc@20` returned.
+    // A session whose `known_page` stays zero is read from this line - equal
+    // values mean the bind is simply late or cleared by an unbind selector, a
+    // shifted or unrelated value means the engine wraps the handle before binding.
+    log::trace(format!(
+        "texture identity: settexture values [{}], setstate(1) values [{}], recent talloc \
+         handles [{}]",
+        sample_report(&SETTEXTURE_VALUES, &SETTEXTURE_COUNTS, 5),
+        sample_report(&STATE1_VALUES, &STATE1_COUNTS, 5),
+        handle_report()
+    ));
+    reset_sample(&SETTEXTURE_VALUES, &SETTEXTURE_COUNTS, &SETTEXTURE_NEXT);
+    reset_sample(&STATE1_VALUES, &STATE1_COUNTS, &STATE1_NEXT);
 }
 
 /// Records a return address that matched no geometry submitter.
@@ -1922,13 +2072,13 @@ mod tests {
         unsafe {
             set_state(0x0A, 2);
             assert_eq!(get_state(0x0A), 0x1E);
-            set_texture(77);
+            set_texture(0x0034_0000);
         }
         let forwarded = FORWARDED.lock().expect("not poisoned").clone();
         assert_eq!(forwarded.set_state, vec![(0x0A, 2)]);
         assert_eq!(forwarded.get_state, vec![0x0A]);
-        assert_eq!(forwarded.set_texture, vec![77]);
-        assert_eq!(CURRENT_TEXTURE.load(Ordering::SeqCst), 77);
+        assert_eq!(forwarded.set_texture, vec![0x0034_0000]);
+        assert_eq!(CURRENT_TEXTURE.load(Ordering::SeqCst), 0x0034_0000);
         assert!(unsafe { TRACE.get() }.is_some());
 
         // The trace saw the same traffic.
@@ -2079,7 +2229,74 @@ mod tests {
         unsafe { TRACE.get() };
         // Recording through `set_texture` is what the engine does before a draw.
         install_recorders();
-        unsafe { set_texture(9) };
-        assert_eq!(CURRENT_TEXTURE.load(Ordering::SeqCst), 9);
+        unsafe { set_texture(0x0034_1000) };
+        assert_eq!(CURRENT_TEXTURE.load(Ordering::SeqCst), 0x0034_1000);
+    }
+
+    #[test]
+    fn a_state_write_of_id_one_binds_the_texture_too() {
+        // The session that absorbed nothing: the geometry submitters never call
+        // `settexture@4` (all 17 of its call sites are 2D and material helpers),
+        // so the world's page has to arrive through `setstate(1, handle)`, which
+        // `Driver::SetState` hands to `SetTexture`.
+        let _serial = serial();
+        install_recorders();
+        reset();
+        reset_sample(&SETTEXTURE_VALUES, &SETTEXTURE_COUNTS, &SETTEXTURE_NEXT);
+        reset_sample(&STATE1_VALUES, &STATE1_COUNTS, &STATE1_NEXT);
+
+        unsafe { set_state(1, 0x0034_2000) };
+        assert_eq!(
+            CURRENT_TEXTURE.load(Ordering::SeqCst),
+            0x0034_2000,
+            "id 1 binds the handle the engine passed"
+        );
+        unsafe { set_state(0x1_0001, 0x0034_3000) };
+        assert_eq!(
+            CURRENT_TEXTURE.load(Ordering::SeqCst),
+            0x0034_3000,
+            "the plug-in masks the id to its low word, so 0x10001 is the same state"
+        );
+        unsafe { set_state(1, 2) };
+        assert_eq!(
+            CURRENT_TEXTURE.load(Ordering::SeqCst),
+            0,
+            "a value below 0x10000 is an unbind selector, not a handle"
+        );
+        unsafe { set_state(0x0A, 0x0034_4000) };
+        assert_eq!(
+            CURRENT_TEXTURE.load(Ordering::SeqCst),
+            0,
+            "another state does not touch the bound texture"
+        );
+        unsafe { set_texture(0x0034_5000) };
+        assert_eq!(
+            CURRENT_TEXTURE.load(Ordering::SeqCst),
+            0x0034_5000,
+            "both entries write the same selection"
+        );
+        unsafe { set_texture(0) };
+        assert_eq!(
+            CURRENT_TEXTURE.load(Ordering::SeqCst),
+            0,
+            "unbinding every stage clears it"
+        );
+
+        // The arguments still reach the plug-in untouched, and the probe kept the
+        // values from each path so a recorded session can compare them by name.
+        let forwarded = FORWARDED.lock().expect("not poisoned").clone();
+        assert_eq!(
+            forwarded.set_state,
+            vec![
+                (1, 0x0034_2000),
+                (0x1_0001, 0x0034_3000),
+                (1, 2),
+                (0x0A, 0x0034_4000)
+            ]
+        );
+        assert!(sample_report(&STATE1_VALUES, &STATE1_COUNTS, 5).contains("0x00342000"));
+        assert!(sample_report(&SETTEXTURE_VALUES, &SETTEXTURE_COUNTS, 5).contains("0x00345000"));
+        reset_sample(&SETTEXTURE_VALUES, &SETTEXTURE_COUNTS, &SETTEXTURE_NEXT);
+        reset_sample(&STATE1_VALUES, &STATE1_COUNTS, &STATE1_NEXT);
     }
 }
