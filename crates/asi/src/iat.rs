@@ -130,6 +130,77 @@ pub unsafe fn export_address(base: usize, name: &str) -> Option<u32> {
     crate::pe::Exports::new(base, directory, &read_u32, &read_string).address(name)
 }
 
+/// The imports of a loaded module, one line per imported library.
+///
+/// Used for diagnosis: when a capture route does not attach, the session log has
+/// to say what the module actually imports rather than what it was expected to
+/// import. `per_library` bounds the function names listed for each library.
+///
+/// # Safety
+///
+/// `module` must be a loaded PE32 image.
+#[must_use]
+pub unsafe fn import_report(module: *mut c_void, per_library: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    if module.is_null() || !is_readable(module as usize, 0x40) {
+        return lines;
+    }
+    let base = module as usize;
+    let Ok(reader) = (unsafe { Pe::new(base) }) else {
+        return lines;
+    };
+    let Ok(import_rva) = (unsafe { reader.directory(IMAGE_DIRECTORY_ENTRY_IMPORT) }) else {
+        return lines;
+    };
+    if import_rva == 0 {
+        return lines;
+    }
+    let mut descriptor = base + import_rva;
+    while is_readable(descriptor, 20) {
+        let name_rva = unsafe { reader.u32(descriptor + 12) };
+        let lookup_rva = unsafe { reader.u32(descriptor) };
+        let first_thunk = unsafe { reader.u32(descriptor + 16) };
+        if name_rva == 0 && first_thunk == 0 {
+            break;
+        }
+        let library = unsafe { reader.c_string(base + name_rva as usize) }
+            .unwrap_or("<unreadable>")
+            .to_owned();
+        let thunks = if lookup_rva != 0 {
+            lookup_rva
+        } else {
+            first_thunk
+        } as usize;
+        let mut names = Vec::new();
+        let mut index = 0_usize;
+        while index < 512 {
+            let entry = base + thunks + index * 4;
+            if !is_readable(entry, 4) {
+                break;
+            }
+            let value = unsafe { reader.u32(entry) };
+            if value == 0 {
+                break;
+            }
+            if value & IMAGE_ORDINAL_FLAG32 != 0 {
+                names.push(format!("#{}", value & 0xFFFF));
+            } else if let Ok(name) = unsafe { reader.c_string(base + value as usize + 2) } {
+                names.push(name.to_owned());
+            }
+            index += 1;
+        }
+        let shown = names.len().min(per_library);
+        lines.push(format!(
+            "{library}: {} entr(ies): {}{}",
+            names.len(),
+            names[..shown].join(", "),
+            if names.len() > shown { ", ..." } else { "" }
+        ));
+        descriptor += 20;
+    }
+    lines
+}
+
 /// `true` when `length` bytes at `address` are committed and readable.
 ///
 /// Used before reading a buffer the engine only names by an argument, where a
