@@ -50,9 +50,9 @@
 
 - [x] 3.1 Add a 32-bit `cdylib` workspace with `InitializeASI`, executable timestamp and image-size guard, configuration file, startup log and no work inside `DllMain`.
 - [x] 3.2 Run discovery at initialization and log one summary line per package with its validation state.
-- [ ] 3.3 Append validated packages to the in-memory catalog after `FUN_004fae20` returns, using the game allocator and the count/pointer globals, and to the filtered list before `FUN_004fbc10` builds the rows; verify the stock records are unchanged and the appended records survive a race and return to the menu.
+- [x] 3.3 Append validated packages to the in-memory catalog after `FUN_004fae20` returns, using the game allocator and the count/pointer globals, and to the filtered list before `FUN_004fbc10` builds the rows; verify the stock records are unchanged and the appended records survive a race and return to the menu.
   - Implemented and confirmed in game: `brands_hatch_indy` appears as an extra row in the circuit list, and the stock circuits are unchanged. Its label still resolves to the built-in `Not Found` text until 3.5.
-  - Remaining: confirm the appended record survives a race start and a return to the menu.
+  - Confirmed 2026-12-01: the record survived a full race and the return to the menu - the same session shows a second race load of the package at 17.39 s after the first at 11.79 s, and the stock records are unchanged.
 - [ ] 3.4 Append `<track-id>.crp` to the availability scan result; verify a package appears in the menu beside stock circuits and that removing it restores the stock list.
   - Implemented (`track-scan=true` in the startup log); the package row appears beside the stock circuits.
   - Remaining: removing the package restores the stock list.
@@ -75,6 +75,9 @@
 - [ ] 4.6 Verify manually in game: race start in both directions of an installed package without the
   `FILE_loadpack - unable to unpack file` dialog, and the startup log or serving trace naming the
   `.lsp` file the layer served. Left unchecked until the interactive run is recorded.
+  - Confirmed in game 2026-12-01 for the forward direction: no dialog, and the trace serves
+    `racer\work\brands_hatch_indy0.lsp` from the package. The backward direction has not been raced
+    (no `1.lsp` in any trace yet); the checkbox stays open until that run.
 
 - [x] 4.7 Serve the sky files from the package: map `GameData\Track\Sky\<id>.fsh`, `<id>.bin` and
   `<id>.txt` to the declared `sky_textures`, `sky_geometry` and `sky_config` file of the package. The
@@ -89,9 +92,11 @@
   - Pass-through: a stock sky (`Sky\alps.fsh`), a package that declares no sky group, a further
     subdirectory, `..` and a colon all continue into the installation unchanged, so the engine's
     `default.*` fallback and every stock circuit keep working.
-- [ ] 4.8 Verify manually in game: a package with the sky group renders its own sky instead of the red
+- [x] 4.8 Verify manually in game: a package with the sky group renders its own sky instead of the red
   default, and the startup or race trace shows the three sky files served from the package. Left
   unchecked until the interactive run is recorded.
+  - Confirmed in game 2026-12-01: the track renders its own sky, no red sky; the trace serves
+    `Sky\brands_hatch_indy.{fsh,bin,txt}` from the package in both race loads of the session.
 
 ## 5. Acceptance
 
