@@ -18,15 +18,15 @@
 
 use core::cell::UnsafeCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::log;
 use crate::patch;
 use crate::render::batch::{Batcher, Bucket, Key};
 use crate::render::calls::{self, Topology};
-use crate::render::d3d11::Com;
-use crate::render::frame::{Clip, Frame};
+use crate::render::d3d11::{self, Com};
+use crate::render::frame::{self, Clip, Frame};
 use crate::render::page::{Class, PageTable};
 use crate::render::pipeline::{Draw, Pipeline};
 use crate::render::trace::{self, MaterialTrace};
@@ -531,29 +531,66 @@ unsafe extern "system" fn get_state(id: u32) -> u32 {
 
 /// `setvideomode@12`, observed and forwarded.
 ///
-/// This is where the logical frame comes from: the plug-in stretches this frame
-/// over the whole render target, so every absorbed vertex is mapped through it.
-unsafe extern "system" fn set_video_mode(width: i32, height: i32, bits: i32) -> i32 {
+/// The arguments are `(mode, buffers, depth)` - a mode *index*, not a size - so
+/// this call announces the mode change and [`sample_engine_frame`] reads the size
+/// the engine itself stores when it applies it. Reading the arguments as a width
+/// and a height is what produced `logical frame 1x2` in the second arming run.
+unsafe extern "system" fn set_video_mode(mode: i32, buffers: i32, depth: i32) -> i32 {
+    if log::trace_enabled() {
+        log::trace(format!(
+            "setvideomode(mode {mode}, buffers {buffers}, depth {depth})"
+        ));
+    }
     let original = ORIGINAL_SET_VIDEO_MODE.load(Ordering::SeqCst);
     let result = if original == 0 {
         0
     } else {
         let call: SetVideoModeFn = unsafe { core::mem::transmute(original) };
-        unsafe { call(width, height, bits) }
+        unsafe { call(mode, buffers, depth) }
     };
-    let width = u32::try_from(width).unwrap_or(0);
-    let height = u32::try_from(height).unwrap_or(0);
+    // A new mode replaces the device objects: the next draw rebuilds them against
+    // whatever device is current then, and the frame size is sampled again.
+    if MODE.swap(mode, Ordering::SeqCst) != mode {
+        unsafe { invalidate() };
+    }
+    unsafe { sample_engine_frame() };
+    result
+}
+
+/// The mode index last announced through `setvideomode@12`.
+static MODE: AtomicI32 = AtomicI32::new(-1);
+
+/// Reads the frame the engine states and acts on a change.
+///
+/// The size is the engine's own screen-size dwords (see [`frame`]), which it
+/// writes when it applies a display mode; sampling them here and on every page
+/// flip means the mapping follows a mode change even if the mode was applied on a
+/// path this build does not see.
+///
+/// # Safety
+///
+/// Only the render thread may call this, in the game's own process.
+unsafe fn sample_engine_frame() {
+    let Some((width, height)) = (unsafe { frame::engine_size() }) else {
+        return;
+    };
     let frame = unsafe { FRAME.get() };
-    if width > 0 && height > 0 && frame.observe_video_mode(width, height) {
+    if !Frame::accepts(width, height) {
+        if log::trace_enabled() {
+            log::trace(format!(
+                "the engine's frame dwords hold {width}x{height}, which is not a frame; still \
+                 waiting for one"
+            ));
+        }
+        return;
+    }
+    if frame.observe_video_mode(width, height) {
         log::info(format!(
             "{}: absorbed vertices map through the engine's frame, not through the render target",
             frame.report()
         ));
-        // A new video mode replaces the device objects; the next draw rebuilds
-        // them against whatever device is current then.
         unsafe { invalidate() };
     }
-    result
 }
 
 /// `window@4`, observed and forwarded.
@@ -736,6 +773,9 @@ unsafe extern "system" fn tfree(handle: u32) -> i32 {
 /// The frame boundary: whatever the batcher is still holding belongs to this
 /// frame, so it is drawn now, and the counters are reported on the same clock.
 unsafe extern "system" fn page_flip() -> i32 {
+    // The frame the engine is drawing with, sampled every flip: a mode applied on a
+    // path this build does not see still reaches the mapping.
+    unsafe { sample_engine_frame() };
     unsafe { flush_frame("pageflip") };
     unsafe { flush_trace_if_due(None) };
     unsafe { report_stats() };
@@ -1105,11 +1145,19 @@ fn ensure_pipeline() -> bool {
     };
     let leaked = Box::into_raw(Box::new(pipeline));
     PIPELINE.store(leaked as usize, Ordering::SeqCst);
-    log::info(format!(
-        "accelerated pipeline ready on feature level {:#06X}, target format {:#04X}",
-        capture::feature_level(),
-        capture::target_format()
-    ));
+    let format = capture::target_format();
+    log::info(if format == d3d11::format::UNKNOWN {
+        format!(
+            "accelerated pipeline ready on feature level {:#06X}; the target format is the \
+             plug-in's own swap chain and is not captured",
+            capture::feature_level()
+        )
+    } else {
+        format!(
+            "accelerated pipeline ready on feature level {:#06X}, target format {format:#04X}",
+            capture::feature_level()
+        )
+    });
     true
 }
 

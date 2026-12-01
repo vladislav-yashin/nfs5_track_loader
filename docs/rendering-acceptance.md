@@ -87,8 +87,16 @@ this order, are what to look for in `nfs5_custom_tracks.log` before reading any 
   `acceleration is not armed: ...` line, names the reason: an unresolved table, an unidentified owner,
   a table that is not the plug-in's, or an entry this build replaces that is neither the plug-in's
   export nor inside any loaded module.
-- `device capture:` with a feature level and buffer format - the plug-in's device was captured. If the
-  module was attached but never called `D3D11CreateDeviceAndSwapChain`, no such line appears.
+- `device capture:` with a feature level and buffer format, ending in `(through
+  D3D11CreateDevice)` for this driver - the plug-in's device was captured. With this
+  route the plug-in keeps its swap chain, so `target format` reads `0x00` and the
+  pipeline line says so; that is expected, not a failure. If the `d3d11.dll` import
+  the build hooked was never called, no such line appears, and the trace log holds
+  one line per imported library so the cause is visible.
+- `logical frame 640x480 in window ...` and `absorbed vertices map through the
+  engine's frame` - the engine's own screen size, sampled on the first flip after it
+  is stated. A `setvideomode(mode ...)` trace line says a mode change was announced;
+  the size itself never comes from that call's arguments.
 - `acceleration is active: the first absorbed submission ...` - geometry is being batched for this
   build's own pipeline, not only installed.
 - `frame counters: N bucket(s), M draw(s), ... absorbed triangle(s), ... forwarded` once a second at

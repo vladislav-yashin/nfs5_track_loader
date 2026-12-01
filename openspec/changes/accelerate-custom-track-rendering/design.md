@@ -142,11 +142,18 @@ note under the task records what the owner must observe and what has to land bef
 ### The logical frame comes from the engine, never from the render target
 
 Screen-space vertices are expressed in the frame the engine believes it owns, and the plug-in
-stretches that frame over the render target through the viewport. A recorded session runs
-`setvideomode(640, 480, ...)` under a 2560x1440 swap chain, so a vertex mapped by the back buffer's
-width would land in the top-left eighth of the picture. `render::frame` therefore takes the frame size
-from `setvideomode@12` alone and refuses to draw while it is unknown: an unknown frame is a broken
-interception, not a size to guess.
+stretches that frame over the render target through the viewport. A recorded session draws a 640x480
+logical frame under a 2560x1440 swap chain, so a vertex mapped by the back buffer's width would land
+in the top-left eighth of the picture. `render::frame` therefore refuses to draw while the frame is
+unknown: an unknown frame is a broken interception, not a size to guess.
+
+The frame is the engine's own screen-size dwords, `0x00619784`/`0x00619788`, which
+`0x0044E2C0` writes from the applied mode record (defaults `0x280`/`0x1E0`, i.e.
+640x480) - *not* `setvideomode@12`'s arguments, which are `(mode, buffers, depth)`.
+That distinction is recorded in full under "`setvideomode`'s arguments are a mode
+index, not a frame size", because the first implementation got it wrong: it divided
+by a mode index read as a size, which is not the swap-chain mistake the design had
+guarded against.
 
 `clip@16` is recorded but never used to size the frame. The mirror stand clips at `[918, 0..1638, 252]`
 inside a 2560-wide target while the logical frame is 640 wide, so the clip rectangle is a *pass key* -
@@ -334,6 +341,123 @@ What is *not* claimed: whether Enhanced's wrappers do anything that assumes they
 see our draws. If a run shows the image correct with acceleration on, the chain is
 transparent; if it shows a wrapper-side artefact, this table and the log lines
 above say which five calls could be involved.
+
+### The plug-in creates its device with `D3D11CreateDevice`, not with the swap chain call
+
+The sanctioned device capture was an import-table hook on the plug-in's
+`D3D11CreateDeviceAndSwapChain`. The arming run showed it never attached:
+`device capture is unavailable (the import table of 'd3d11.dll' has no
+'D3D11CreateDeviceAndSwapChain' entry)`. Reading the installed
+`drivers\dx11z.DLL` (215 552 bytes, PE32, import directory at RVA `0x3294C`,
+read-only) explains why, and the whole list is short enough to record:
+
+| library | entries | of interest |
+| --- | --- | --- |
+| `d3d11.dll` | 1 | `D3D11CreateDevice` |
+| `KERNEL32.dll` | 87 | `GetProcAddress`, `LoadLibraryA`, `LoadLibraryExW`, `FreeLibrary` |
+| `USER32.dll` | 15 | `GetMonitorInfoA`, `MonitorFromWindow`, `EnumDisplaySettingsA`, `SetWindowLongA`, `GetClientRect`, `SetWindowPos`, ... |
+
+`D3D11CreateDeviceAndSwapChain` does not appear in the file at all - not in the
+import table and not as a string - and neither does `CreateDXGIFactory`. The
+plug-in creates the device with `D3D11CreateDevice` and then reaches its swap
+chain through the device's own DXGI factory (`IDXGIDevice::GetAdapter` →
+`IDXGIFactory2::CreateSwapChainForHwnd`), which is COM and so imports nothing. The
+owner-provided driver source says it directly: `Driver::CreateDevice` calls
+`::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION, m_Device.Put(),
+&obtained, m_Context.Put())` with `levels = {11_0, 10_1, 10_0}`
+(`drivers/dx11/src/driver.cpp:441`) and logs `D3D11 device created, feature level
+%04X`; `Driver::CreateSwapChain` takes an `IDXGIFactory2` from the device
+(`driver.cpp:853` onward) and logs `Swap chain %dx%d`. The driver log lines the
+owner quoted are those two statements.
+
+The capture therefore installs three independent routes on the plug-in's import
+table, and reports which of them took:
+
+1. `d3d11.dll`!`D3D11CreateDevice` - the route this plug-in uses. The wrapper
+   forwards, then records the device, the immediate context and the feature level
+   from the call's out-parameters.
+2. `d3d11.dll`!`D3D11CreateDeviceAndSwapChain` - kept for a plug-in build that does
+   it that way; it also captures the swap chain and therefore the target format.
+3. `KERNEL32.dll`!`GetProcAddress` - the plug-in imports it, so a device entry
+   resolved at run time is answered with this build's wrapper and the real address
+   is kept as that route's original.
+
+An entry detour inside the system `d3d11.dll` was not installed and will not be:
+the approved interception point is the plug-in's own import table, and patching a
+system module's code would change behaviour for software this build does not own.
+
+The swap chain is now optional. The accelerated path draws inside the driver's own
+frame on whatever render target the driver has bound, and the logical frame comes
+from `setvideomode@12` (see "The logical frame comes from the engine"), so nothing
+it does needs the swap chain: with route 1 the swap chain belongs to the plug-in's
+factory, `target_format()` reports `UNKNOWN`, and the pipeline log says so instead
+of printing `0x00`. `is_ready()` therefore requires a hooked route plus a captured
+device and context, not a swap chain.
+
+Diagnosability added with this: at arming, the plug-in's import list is written at
+trace level (one line per library, up to eight names), so a capture that does not
+attach can be read from the session log - and if no route attaches at all, the
+`d3d11.dll` line is repeated in the refusal so a default-log session still carries
+the decisive fact.
+
+### `setvideomode`'s arguments are a mode index, not a frame size
+
+The arming run's log also carried `logical frame 1x2 in window 0x00000000`, and the
+first reading of it was a capability probe. It is not. `setvideomode@12` is
+`(mode, buffers, depth)`: the plug-in's own declaration is `Driver::SetVideoMode(int
+mode, int buffers, int depth)` and the game calls it as `setvideomode(mode, 2, 2)`
+from `0x00538B30`, so `1x2` was **mode 1, buffers 2** read as a width and a height.
+The synchronous mode call has never carried a size.
+
+Where the frame actually lives, from our own disassembly: the game function at
+`0x0044E2C0` applies a display mode by storing the mode record's width at
+`0x00619784`, its height at `0x00619788` and its depth at `0x0061978C`, and its
+default path stores `0x280`/`0x1E0` - 640 and 480, the reference logical frame. The
+owner-provided sources name the same two dwords (`SCREEN_WIDTH = 0x00619784`,
+`SCREEN_HEIGHT = 0x00619788`, `src/game/addresses.h:259-260`), which is a second,
+independent confirmation.
+
+So the mapping now samples those dwords (`frame::engine_size`) after every
+`setvideomode` and on every page flip, and keeps `setvideomode` only as the mode
+announcement: a changed mode index drops the device objects, and a changed size
+(the sanely bounded one, 320x200 up to 16384) rebuilds the mapping. The refusal
+path still exists and still returns before `invalidate()`, because the dwords are
+read from game memory: a size the engine cannot have stated means the wrong thing
+was read, and the mapping keeps waiting instead of dividing by it. Sampling on the
+flip is what makes a mode applied on a path this build does not see still reach the
+mapping.
+
+### The middleware's wrappers were read, and they only wrap
+
+The four foreign slots are NFS5 Enhanced's own wrappers, installed by writing its
+hook pointer into the same dispatch table this build rewrites
+(`hook::Ref<...>(THRASH_...) = &Hook`), each storing the previous pointer and
+forwarding to it. Their bodies, from the owner-provided source:
+
+| slot | what the wrapper does before forwarding | consequence for us |
+| --- | --- | --- |
+| `pageflip@0` | frame limiter: waits until the frame budget deadline, then calls the original | transparent; the limiter still runs because our shim forwards through it |
+| `setvideomode@12` | releases the text cache, then calls the original with the same arguments | transparent; the mode index is not interpreted by us as a size any more |
+| `treset@0` | forgets text handles (the driver drops the textures), then the original | transparent |
+| `readrect@20` | clamps `(x, y, width, height)` into the screen rectangle, then the original | a readback wrapper; our page capture uses `tupdate@12`, not `readrect` |
+
+None of the four inspects geometry, render state or the device, so forwarding
+through them keeps their bookkeeping and changes nothing about what is drawn -
+which turns the earlier "wrapper transparency" non-claim into a checked statement
+for these four. The fifth foreign slot recorded in the earlier run (`window@4`
+holding `0x00575980`, code inside the game image) was not identified in this round;
+it forwards the same way, but it is not claimed to be understood.
+
+### Provenance of the external evidence
+
+The middleware's behaviour above, and the device-creation route below, come from
+the owner's own repository at <https://github.com/iArtorias/nfs5_enhanced>
+(commit `a6a89826`, 2026-11-27, retrieved 2026-12-01), used as evidence for
+composition and for the driver's interface, not as an implementation template: no
+code is copied, and every claim below is either re-derived from the disassembly of
+the installed executable or checked against the installed driver file. The driver
+file itself was only read, never modified.
 
 ### The material trace writes on a boundary the player reaches
 
