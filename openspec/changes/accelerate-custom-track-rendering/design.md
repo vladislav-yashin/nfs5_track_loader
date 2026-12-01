@@ -219,6 +219,13 @@ answers the remaining question by inspection: equal values mean the bind is plai
 timing this build can follow, while a shifted or unrelated value means the engine wraps the handle
 before binding and the offset has to come from the disassembly, not from a heuristic.
 
+The automatic page choice is per race session, not per process: `Selection::FirstSeen` settles on the
+first submission it sees, and the front end binds menu pages minutes before a race, so a choice kept for
+the life of the process would name a menu page no race submission ever uses. The session boundaries that
+already forget the attribution misses and the recently allocated handles reopen the choice as well, and
+each session settles on a page of its own draw traffic - a handle named in the configuration is not
+reopened, because that is the owner's decision rather than a guess.
+
 ### Batching, and the one ordering rule that is not optional
 
 Submissions become buckets keyed by `(page, blend class, clip rect)`. A cut-out bucket is order-free

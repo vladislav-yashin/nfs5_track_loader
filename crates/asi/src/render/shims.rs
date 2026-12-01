@@ -635,9 +635,10 @@ unsafe fn flush_trace_if_due(calls: Option<u64>) {
         if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
             trace.finish_session();
         }
-        // The session that just ended owns the misses and the handles it produced.
+        // The session that just ended owns the misses, the handles and the page it settled on.
         reset_misses();
         reset_handles();
+        reset_page_choice();
     }
     let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
     let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
@@ -1077,6 +1078,19 @@ fn reset_handles() {
         handle.store(0, Ordering::Relaxed);
     }
     HANDLE_RING_NEXT.store(0, Ordering::Relaxed);
+}
+
+/// Reopens the automatic page choice, so each session settles on its own page.
+///
+/// `Selection::FirstSeen` settles on the first submission it sees, and the front
+/// end binds menu pages minutes before a race: a choice kept for the whole process
+/// would name a menu page the race never draws. The settle line is reopened with
+/// it, so the log names the page each session actually took over.
+fn reset_page_choice() {
+    if let Some(choice) = unsafe { PAGE.get() }.as_mut() {
+        choice.reset();
+    }
+    PAGE_REPORTED.store(false, Ordering::SeqCst);
 }
 
 /// The handles `talloc@20` returned most recently, oldest first.
@@ -1738,10 +1752,11 @@ unsafe fn report_stats() {
     }
     STATS_LOGGED_AT.store(now, Ordering::SeqCst);
     // A gap in the draw traffic is the menu between two races: what the previous
-    // session missed, and the handles it allocated, say nothing about this one.
+    // session missed, allocated and settled on says nothing about this one.
     if now.saturating_sub(DRAWS_AT.load(Ordering::SeqCst)) >= TRACE_SESSION_GAP.as_millis() as u64 {
         reset_misses();
         reset_handles();
+        reset_page_choice();
     }
     if !log::trace_enabled() {
         return;
@@ -2185,6 +2200,60 @@ mod tests {
             chosen_page(),
             Some(0x0034_2000),
             "the first attributed submission of a bound page settles it"
+        );
+    }
+
+    #[test]
+    fn a_front_end_page_choice_is_reopened_at_a_session_boundary() {
+        // The front end binds menu pages minutes before a race. A choice kept for
+        // the whole process would name a menu page the race never draws, and every
+        // submission of the race would be forwarded.
+        let _serial = serial();
+        install_recorders();
+        reset();
+        select_page(calls::Selection::FirstSeen);
+        let vertices = [0_u8; 120];
+        RETURN_ADDRESS.store(0x0054_22FB, Ordering::SeqCst);
+        CALLER_FRAME.store(0, Ordering::SeqCst);
+
+        // The menu settles the choice on a front-end page.
+        CURRENT_TEXTURE.store(0x0034_8000, Ordering::SeqCst);
+        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
+        assert_eq!(
+            chosen_page(),
+            Some(0x0034_8000),
+            "the menu's page is what the process would otherwise keep"
+        );
+
+        // The session boundary the log sees - a gap in the draw traffic.
+        reset_page_choice();
+        assert_eq!(
+            chosen_page(),
+            None,
+            "the new session starts with an open choice"
+        );
+
+        // The race's own page settles it again.
+        CURRENT_TEXTURE.store(0x0034_9000, Ordering::SeqCst);
+        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
+        assert_eq!(
+            chosen_page(),
+            Some(0x0034_9000),
+            "the new session settles on the page it actually binds"
+        );
+    }
+
+    #[test]
+    fn a_configured_page_survives_the_session_boundary() {
+        // Only the automatic choice is reopened: a handle named in the
+        // configuration is the owner's decision, not a guess to be discarded.
+        let _serial = serial();
+        select_page(calls::Selection::Handle(0x1234));
+        reset_page_choice();
+        assert_eq!(chosen_page(), Some(0x1234));
+        assert!(
+            !PAGE_REPORTED.load(Ordering::SeqCst),
+            "the settle line is reopened with the choice"
         );
     }
 
