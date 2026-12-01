@@ -79,14 +79,18 @@ this order, are what to look for in `nfs5_custom_tracks.log` before reading any 
   engine's own `init@0` and `pageflip@0` call sites. An `the arm gate at ... is unavailable` line
   instead means the image differs from the one the loader was verified against, and the import watch
   is the only path left.
-- `dispatch table rewritten for 'dx11z.dll' at ...` - the module that owns the table, how many slots
-  reproduced its exports and how many entries were replaced. Its absence, with an
+- `dispatch table rewritten for 'dx11z.dll' at ...` - the module that owns the table, how many of the
+  36 slots reproduced its exports, how many were forwarded through another module, and how many
+  entries were replaced. NFS5 Enhanced legitimately wraps five slots, so a correct run reports about
+  31 matches and five forwarded thunks, each named on its own line (`holds a foreign thunk at ...;
+  forwarding through it`). The absence of the rewrite line, with an
   `acceleration is not armed: ...` line, names the reason: an unresolved table, an unidentified owner,
-  a foreign table, or an entry this build replaces that the plug-in does not own.
+  a table that is not the plug-in's, or an entry this build replaces that is neither the plug-in's
+  export nor inside any loaded module.
 - `device capture:` with a feature level and buffer format - the plug-in's device was captured. If the
   module was attached but never called `D3D11CreateDeviceAndSwapChain`, no such line appears.
-- `acceleration is active: the first absorbed submission ...` - geometry is being drawn by this build,
-  not just installed.
+- `acceleration is active: the first absorbed submission ...` - geometry is being batched for this
+  build's own pipeline, not only installed.
 - `frame counters: N bucket(s), M draw(s), ... absorbed triangle(s), ... forwarded` once a second at
   `LogLevel = 3` - the frame-level confirmation.
 

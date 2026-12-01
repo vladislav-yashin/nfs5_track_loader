@@ -213,11 +213,22 @@ unsafe fn finish() {
             .position(|slot| slot.export() == name)
             .map(|index| RESOLVED[index].load(Ordering::SeqCst) as u32)
     };
-    let inventory = slots::verify(|address| unsafe { slots::read(address) }, resolve);
+    let in_module = |value: u32| unsafe { iat::module_of(value as usize) }.is_some();
+    let inventory = slots::verify(
+        |address| unsafe { slots::read(address) },
+        resolve,
+        |value| unsafe { iat::module_of(value as usize) }.map(|module| module as usize),
+    );
     if inventory.is_complete() {
         log::info(format!("dispatch table verified: {}", inventory.report()));
     } else {
         log::warn(format!("dispatch table inventory: {}", inventory.report()));
+    }
+    for entry in inventory.foreign() {
+        log::info(format!(
+            "{} at {:#010X} holds a foreign thunk; forwarding through it",
+            entry.name, entry.address
+        ));
     }
     if !inventory.is_patchable() {
         log::error(
@@ -229,7 +240,7 @@ unsafe fn finish() {
     // The resolver is passed in so every entry is checked against the plug-in
     // that is loaded now: a second `THRASH_opendll` refills the table, and the
     // same call repairs it.
-    let installed = unsafe { shims::install(resolve) };
+    let installed = unsafe { shims::install(resolve, in_module) };
     if !installed {
         log::error("acceleration is refused: the dispatch table accepted no entry");
         return;

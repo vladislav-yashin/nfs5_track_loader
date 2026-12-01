@@ -21,6 +21,8 @@ mod inject;
 mod log;
 #[cfg(target_arch = "x86")]
 mod patch;
+#[cfg(any(target_arch = "x86", test))]
+mod pe;
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 mod render;
 #[cfg(target_arch = "x86")]

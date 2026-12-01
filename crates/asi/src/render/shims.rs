@@ -175,7 +175,8 @@ enum Refusal {
     OutsideTheTable,
     /// The entry holds nothing.
     Empty,
-    /// The entry does not hold the export the loaded plug-in resolves for it.
+    /// The entry holds neither the plug-in's export nor a pointer inside a
+    /// loaded module.
     NotTheExport { found: u32, expected: Option<u32> },
 }
 
@@ -190,7 +191,10 @@ impl Refusal {
                     || "no such export".to_owned(),
                     |value| format!("{value:#010X}"),
                 );
-                format!("it holds {found:#010X} where the plug-in exports {expected}")
+                format!(
+                    "it holds {found:#010X} where the plug-in exports {expected}, and that address \
+                     is inside no loaded module"
+                )
             }
         }
     }
@@ -198,31 +202,36 @@ impl Refusal {
 
 /// Whether one table entry may be replaced.
 ///
-/// The entry has to be inside the table, non-empty, and hold the export the
-/// plug-in currently resolves for that name. The last condition is what makes a
-/// second install safe: `THRASH_opendll` refills the table with the raw exports
-/// of the module it just loaded, so a stale comparison against a previous load
-/// would rewrite an entry that no longer means what we think it means.
-fn may_replace(address: usize, current: u32, expected: Option<u32>) -> Result<(), Refusal> {
+/// The entry has to be inside the table, non-empty, and hold either the export
+/// the plug-in currently resolves for that name or a pointer inside some loaded
+/// module. The first condition is what makes a second install safe:
+/// `THRASH_opendll` refills the table with the raw exports of the module it just
+/// loaded, so a stale comparison against a previous load would rewrite an entry
+/// that no longer means what we think it means. The second condition is what
+/// makes a middleware installation work: a wrapper on the same call is a pointer
+/// into another loaded module, it is stored as the entry's `ORIGINAL_*`, and
+/// every forwarded call then goes through it instead of around it.
+///
+/// `in_module` answers whether an address lies inside a loaded module.
+fn may_replace(
+    address: usize,
+    current: u32,
+    expected: Option<u32>,
+    in_module: bool,
+) -> Result<(), Refusal> {
     if !(slots::BASE..=slots::END).contains(&address) {
         return Err(Refusal::OutsideTheTable);
     }
     if current == 0 {
         return Err(Refusal::Empty);
     }
-    match expected {
-        Some(expected) if expected == current => Ok(()),
-        // A plug-in that does not resolve the name at all is not this build's
-        // interface; refusing is the only honest answer.
-        None => Err(Refusal::NotTheExport {
-            found: current,
-            expected: None,
-        }),
-        Some(expected) => Err(Refusal::NotTheExport {
-            found: current,
-            expected: Some(expected),
-        }),
+    if expected == Some(current) || in_module {
+        return Ok(());
     }
+    Err(Refusal::NotTheExport {
+        found: current,
+        expected,
+    })
 }
 
 /// Replaces the entries this build draws through, reading each current value
@@ -234,11 +243,18 @@ fn may_replace(address: usize, current: u32, expected: Option<u32>) -> Result<()
 /// exports is repaired by calling this again, which is what the driver does when
 /// it sees the plug-in loaded a second time.
 ///
+/// `in_module` answers whether an address lies inside a loaded module, which is
+/// how an entry a middleware wrapped is accepted: the wrapper's address becomes
+/// that entry's original, so forwarding goes through it.
+///
 /// # Safety
 ///
 /// Must be called on the render thread, after the table verified against the
 /// plug-in's exports.
-pub unsafe fn install(resolve: impl Fn(&str) -> Option<u32>) -> bool {
+pub unsafe fn install(
+    resolve: impl Fn(&str) -> Option<u32>,
+    in_module: impl Fn(u32) -> bool,
+) -> bool {
     if !INSTALLED.swap(true, Ordering::SeqCst) {
         unsafe { prepare() };
     }
@@ -330,7 +346,7 @@ pub unsafe fn install(resolve: impl Fn(&str) -> Option<u32>) -> bool {
             .iter()
             .find(|slot| slot.address == address)
             .and_then(|slot| resolve(&slot.export()));
-        if let Err(refusal) = may_replace(address, current, expected) {
+        if let Err(refusal) = may_replace(address, current, expected, in_module(current)) {
             log::error(format!(
                 "{name} at {address:#010X} is not replaced: {}",
                 refusal.reason()
@@ -1509,7 +1525,10 @@ mod tests {
     #[test]
     fn the_first_install_replaces_an_entry_that_holds_the_export() {
         let address = slots::SET_STATE;
-        assert_eq!(may_replace(address, 0x1234_5678, Some(0x1234_5678)), Ok(()));
+        assert_eq!(
+            may_replace(address, 0x1234_5678, Some(0x1234_5678), false),
+            Ok(())
+        );
     }
 
     #[test]
@@ -1519,9 +1538,43 @@ mod tests {
         // write has to accept it, or acceleration would die silently on a reload.
         let address = slots::DRAW_TRIMESH;
         assert_eq!(
-            may_replace(address, 0x2222_0000, Some(0x2222_0000)),
+            may_replace(address, 0x2222_0000, Some(0x2222_0000), false),
             Ok(()),
             "the refilled entry is the new module.s export"
+        );
+    }
+
+    #[test]
+    fn an_entry_a_middleware_wrapped_is_accepted_and_forwarded_through() {
+        // The owner's session: `pageflip@0` holds a thunk in
+        // `nfs5_enhanced.asi`, not the plug-in's export. Replacing it is allowed
+        // because the thunk lives in a loaded module, and `install` stores the
+        // thunk as the entry's original, so the wrapper stays in the chain.
+        let address = slots::PAGE_FLIP;
+        let wrapper = 0x720E_D5D5;
+        let export = 0x736B_CC73;
+        assert_eq!(
+            may_replace(address, wrapper, Some(export), true),
+            Ok(()),
+            "a wrapper in a loaded module is forwarded through, not refused"
+        );
+        // The same value with nothing behind it is still refused: there would be
+        // nothing to forward to.
+        assert_eq!(
+            may_replace(address, wrapper, Some(export), false),
+            Err(Refusal::NotTheExport {
+                found: wrapper,
+                expected: Some(export),
+            })
+        );
+        assert!(
+            Refusal::NotTheExport {
+                found: wrapper,
+                expected: Some(export),
+            }
+            .reason()
+            .contains("inside no loaded module"),
+            "the refusal names why a pointer is not acceptable"
         );
     }
 
@@ -1530,7 +1583,7 @@ mod tests {
         let address = slots::DRAW_TRISTRIP;
         // The table still holds the previous module.s export.
         assert_eq!(
-            may_replace(address, 0x1111_0000, Some(0x2222_0000)),
+            may_replace(address, 0x1111_0000, Some(0x2222_0000), false),
             Err(Refusal::NotTheExport {
                 found: 0x1111_0000,
                 expected: Some(0x2222_0000),
@@ -1538,16 +1591,16 @@ mod tests {
         );
         // The plug-in does not resolve the name at all.
         assert!(matches!(
-            may_replace(address, 0x1111_0000, None),
+            may_replace(address, 0x1111_0000, None, false),
             Err(Refusal::NotTheExport { .. })
         ));
         // An empty entry, and one outside the table the guard covers.
         assert_eq!(
-            may_replace(address, 0, Some(0x2222_0000)),
+            may_replace(address, 0, Some(0x2222_0000), true),
             Err(Refusal::Empty)
         );
         assert_eq!(
-            may_replace(0x006B_D900, 0x2222_0000, Some(0x2222_0000)),
+            may_replace(0x006B_D900, 0x2222_0000, Some(0x2222_0000), true),
             Err(Refusal::OutsideTheTable)
         );
         assert!(

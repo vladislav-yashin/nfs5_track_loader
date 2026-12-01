@@ -14,8 +14,6 @@ const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 /// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`: the name argument is an address.
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
-/// No real image exports anywhere near this many names.
-const MAX_EXPORTS: u32 = 65_536;
 
 /// `MEMORY_BASIC_INFORMATION`, as `VirtualQuery` fills it.
 #[repr(C)]
@@ -100,6 +98,9 @@ pub unsafe fn module_path(module: *mut c_void) -> Option<String> {
 /// saw load. Every table the walk touches is checked as readable first: a
 /// truncated or unexpected image answers `None` instead of faulting.
 ///
+/// The answer is a virtual address - the export's RVA plus `base` - because that
+/// is what the engine stores in its dispatch table; see [`crate::pe::Exports`].
+///
 /// # Safety
 ///
 /// `base` must be the base address of a loaded PE32 image.
@@ -113,41 +114,20 @@ pub unsafe fn export_address(base: usize, name: &str) -> Option<u32> {
     if directory == 0 || !is_readable(base + directory, 40) {
         return None;
     }
-    let table = base + directory;
-    let count = unsafe { reader.u32(table + 24) };
-    if count == 0 || count > MAX_EXPORTS {
-        return None;
-    }
-    let functions = unsafe { reader.u32(table + 28) } as usize;
-    let names = unsafe { reader.u32(table + 32) } as usize;
-    let ordinals = unsafe { reader.u32(table + 36) } as usize;
-    for index in 0..count as usize {
-        let name_entry = base + names + index * 4;
-        if !is_readable(name_entry, 4) {
+    let read_u32 = |address: usize| {
+        if is_readable(address, 4) {
+            Some(unsafe { core::ptr::read_unaligned(address as *const u32) })
+        } else {
+            None
+        }
+    };
+    let read_string = |address: usize| {
+        if !is_readable(address, 1) {
             return None;
         }
-        let name_rva = unsafe { reader.u32(name_entry) } as usize;
-        if name_rva == 0 {
-            continue;
-        }
-        let Ok(candidate) = (unsafe { reader.c_string(base + name_rva) }) else {
-            continue;
-        };
-        if candidate != name {
-            continue;
-        }
-        let ordinal_entry = base + ordinals + index * 2;
-        if !is_readable(ordinal_entry, 2) {
-            return None;
-        }
-        let ordinal = unsafe { core::ptr::read_unaligned(ordinal_entry as *const u16) } as usize;
-        let function_entry = base + functions + ordinal * 4;
-        if !is_readable(function_entry, 4) {
-            return None;
-        }
-        return Some(unsafe { reader.u32(function_entry) });
-    }
-    None
+        unsafe { reader.c_string(address) }.ok().map(str::to_owned)
+    };
+    crate::pe::Exports::new(base, directory, &read_u32, &read_string).address(name)
 }
 
 /// `true` when `length` bytes at `address` are committed and readable.
