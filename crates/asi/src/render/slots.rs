@@ -93,6 +93,18 @@ pub const GET_STATE: usize = 0x006B_D984;
 pub const DRAW_TRISTRIP: usize = 0x006B_D99C;
 /// Address of `drawtrimesh@12`.
 pub const DRAW_TRIMESH: usize = 0x006B_D9AC;
+/// Address of `drawtri@12`.
+pub const DRAW_TRI: usize = 0x006B_D928;
+/// Address of `drawtrifan@12`.
+pub const DRAW_TRI_FAN: usize = 0x006B_D98C;
+/// Address of `drawquadmesh@12`.
+pub const DRAW_QUAD_MESH: usize = 0x006B_D944;
+/// Address of `drawspritemesh@12`.
+pub const DRAW_SPRITE_MESH: usize = 0x006B_D910;
+/// Address of `drawquad@16`.
+pub const DRAW_QUAD: usize = 0x006B_D9A8;
+/// Address of `drawlinemesh@12`.
+pub const DRAW_LINE_MESH: usize = 0x006B_D93C;
 /// Address of `setvideomode@12`.
 pub const SET_VIDEO_MODE: usize = 0x006B_D958;
 /// Address of `window@4`.
