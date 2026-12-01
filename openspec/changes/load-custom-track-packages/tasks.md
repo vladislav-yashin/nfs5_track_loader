@@ -30,7 +30,6 @@
     race only starts once the dialog is dismissed. Every retail circuit ships
     `GameData\Track\racer\work\<stem>0.lsp` (forward) and `<stem>1.lsp` (backward), 2604 bytes each
     (4 + 8*325, first dword 1).
->>>>>>> orch/load-custom-track-packages/t45
 
 ## 3. ASI skeleton and catalog injection
 
