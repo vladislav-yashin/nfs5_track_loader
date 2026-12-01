@@ -23,14 +23,15 @@
 - [ ] 3.4 Append `<track-id>.crp` to the availability scan result; verify a package appears in the menu beside stock circuits and that removing it restores the stock list.
   - Implemented (`track-scan=true` in the startup log); the package row appears beside the stock circuits.
   - Remaining: removing the package restores the stock list.
-- [ ] 3.5 Append the package display name to the loaded front-end string table (title and selector ids) without editing `festrings.loc`; verify the circuit list shows the manifest name and a stock circuit name is never reused.
+- [x] 3.5 Append the package display name to the loaded front-end string table (title and selector ids) without editing `festrings.loc`; verify the circuit list shows the manifest name and a stock circuit name is never reused.
   - Approach decided, see `design.md`: redirect the by-id lookups `0x004E06D0` and `0x00508CB0` and resolve the reserved title id and the `title + 0x28` selector id to loader-owned strings. Appending a synthetic locale pack to `0x00690714` is rejected because those entries are resource objects.
-  - Remaining: implement the hooks, register the two ids per package, and verify the list, the selector and the race screens show the manifest name.
+  - Confirmed in game 2026-12-01 on the working installation: the circuit list shows `Brands Hatch Indy` beside the fifteen stock circuits, no stock name is reused, and the startup log registers title `24257` and selector `24297`. The selector and race screens were not reached because the race start fails in the pack stage (see 4.2).
 
 ## 4. Virtual file layer
 
 - [x] 4.1 Install `CreateFileA` redirects that map `GameData/Track/<track-id>*` to the package file set, folded case-insensitively, with containment checks and no redirect outside `GameData/Track`. The engine does not import `GetFileAttributesA`, so no attribute hook is needed.
 - [ ] 4.2 Verify that every resource class is served from the package (geometry, textures, edges, environment, map, both start scenes, camera scene) and that a missing package file falls back to the stock path or fails visibly.
+  - Observed 2026-12-01 on the working installation: the circuit list and selection work, but starting a race raises the engine dialog `FILE_loadpack - unable to unpack file` (`real/cmn/loadpack.c:146`). The level-1 loader log shows the file layer installed (`CreateFileA=true, track-scan=true`) and no loader error before the failure; the next evidence is a trace-level run that names the serving layer per resource (see 4.3).
 - [ ] 4.3 Confirm the composition with NFS5 Enhanced's own gameplay redirect on the same imports, including a trace log that names the serving layer.
 - [x] 4.4 Cover `FindFirstFileA`/`FindNextFileA` when task 1.4 shows that the engine enumerates packaged `*.scn` or `*.crp` files.
 
