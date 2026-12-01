@@ -101,6 +101,13 @@ this order, are what to look for in `nfs5_custom_tracks.log` before reading any 
   build's own pipeline, not only installed.
 - `frame counters: N bucket(s), M draw(s), ... absorbed triangle(s), ... forwarded` once a second at
   `LogLevel = 3` - the frame-level confirmation.
+- `draw shims: total=... attributed=... known_page=... absorbed=... forwarded=...`, `draw slots: ...`
+  and, when there are any, `attribution misses: <address>x<count>, ...` in the same second - where the
+  geometry actually went. A run that shows no absorption is read from these three lines: `total=0`
+  means the geometry never reached the two entries this build holds, `attributed=0` with `total>0`
+  means the caller list is short and the miss line names the addresses, `known_page=0` with
+  `attributed>0` means the texture was not the chosen page, and `absorbed=0` with `known_page>0`
+  means the submission itself was refused (stride, span or pipeline).
 
 ### Car, route and laps
 

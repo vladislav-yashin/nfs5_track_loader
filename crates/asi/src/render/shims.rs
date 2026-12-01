@@ -38,6 +38,13 @@ static ORIGINAL_SET_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_GET_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DRAW_TRIMESH: AtomicUsize = AtomicUsize::new(0);
+/// The entries the counting gates forward to.
+static ORIGINAL_DRAW_TRI: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_DRAW_TRI_FAN: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_DRAW_QUAD_MESH: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_DRAW_SPRITE_MESH: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_DRAW_QUAD: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_DRAW_LINE_MESH: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DRAW_TRISTRIP: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SET_VIDEO_MODE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -54,6 +61,36 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static REPLACED: AtomicU32 = AtomicU32::new(0);
 /// The texture the engine selected last, as `settexture` was given it.
 static CURRENT_TEXTURE: AtomicU32 = AtomicU32::new(0);
+/// The value `[esp+0x10]` held on entry to the draw shims: the caller of the
+/// forwarder at `FUN_0057D780`, when the submission came through it.
+static CALLER_FRAME: AtomicUsize = AtomicUsize::new(0);
+/// Invocations of the two absorbing draw entries.
+static CALL_MESH: AtomicU32 = AtomicU32::new(0);
+static CALL_STRIP: AtomicU32 = AtomicU32::new(0);
+/// Invocations of the counting gates on the other draw-family entries.
+static CALL_TRI: AtomicU32 = AtomicU32::new(0);
+static CALL_TRI_FAN: AtomicU32 = AtomicU32::new(0);
+static CALL_QUAD_MESH: AtomicU32 = AtomicU32::new(0);
+static CALL_SPRITE_MESH: AtomicU32 = AtomicU32::new(0);
+static CALL_QUAD: AtomicU32 = AtomicU32::new(0);
+static CALL_LINE_MESH: AtomicU32 = AtomicU32::new(0);
+/// How many draw-family calls were seen, and what became of them.
+static DRAW_TOTAL: AtomicU64 = AtomicU64::new(0);
+static DRAW_ATTRIBUTED: AtomicU64 = AtomicU64::new(0);
+static DRAW_KNOWN_PAGE: AtomicU64 = AtomicU64::new(0);
+static DRAW_ABSORBED: AtomicU64 = AtomicU64::new(0);
+static DRAW_FORWARDED: AtomicU64 = AtomicU64::new(0);
+/// The return addresses that matched no caller, and how often, so a session that
+/// absorbs nothing says where its geometry came from.
+const MISS_SLOTS: usize = 8;
+static MISS_ADDRESS: [AtomicUsize; MISS_SLOTS] = [const { AtomicUsize::new(0) }; MISS_SLOTS];
+static MISS_COUNT: [AtomicU32; MISS_SLOTS] = [const { AtomicU32::new(0) }; MISS_SLOTS];
+/// Where the next new miss goes: the table evicts round-robin, so a front-end
+/// warm-up cannot crowd out the addresses a race produces afterwards.
+static MISS_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// When a draw-family call last arrived, so a session boundary is visible here.
+static DRAWS_AT: AtomicU64 = AtomicU64::new(0);
+
 /// The caller's return address, stored by the naked shims before the tail jump.
 ///
 /// The engine calls the renderer from one thread, so the value is read by the
@@ -234,6 +271,27 @@ fn may_replace(
     })
 }
 
+/// An address inside this build, used to name the module that holds the shims.
+fn own_anchor() {}
+
+/// `true` when `address` lies inside this build's own image.
+///
+/// A second `shims::install` without an intervening refill - or a gate loop run
+/// twice - finds the table still holding this build's thunk. Recording that as
+/// the entry's original would make every forwarded call re-enter the shim, so
+/// such an entry is refused instead of wrapped.
+fn is_ours(address: usize) -> bool {
+    if address == 0 {
+        return false;
+    }
+    let ours = unsafe { crate::iat::module_of(own_anchor as *const () as usize) };
+    let Some(ours) = ours else {
+        return false;
+    };
+    let candidate = unsafe { crate::iat::module_of(address) };
+    candidate == Some(ours)
+}
+
 /// Replaces the entries this build draws through, reading each current value
 /// first.
 ///
@@ -342,6 +400,13 @@ pub unsafe fn install(
     let mut replaced = 0_u32;
     for (address, replacement, original, name) in replacements {
         let current = unsafe { patch::read_u32(address) };
+        if is_ours(current as usize) {
+            log::error(format!(
+                "{name} at {address:#010X} already points at this build ({current:#010X}); it is \
+                 left alone rather than wrapped on itself"
+            ));
+            continue;
+        }
         let expected = slots::SLOTS
             .iter()
             .find(|slot| slot.address == address)
@@ -360,6 +425,73 @@ pub unsafe fn install(
         log::info(format!(
             "dispatch entry {name} at {address:#010X} now points at {replacement:#010X} \
              (plug-in entry {current:#010X})"
+        ));
+    }
+    // The counting gates: the other draw-family entries are observed and then
+    // run untouched, so a session states which of them the world geometry uses.
+    // They are not part of the arm decision - a slot that does not verify is
+    // simply not counted - because they change nothing about what is drawn.
+    let gates: [(usize, usize, &AtomicUsize, &str); 6] = [
+        (
+            slots::DRAW_TRI,
+            gate_drawtri as *const () as usize,
+            &ORIGINAL_DRAW_TRI,
+            "drawtri",
+        ),
+        (
+            slots::DRAW_TRI_FAN,
+            gate_drawtrifan as *const () as usize,
+            &ORIGINAL_DRAW_TRI_FAN,
+            "drawtrifan",
+        ),
+        (
+            slots::DRAW_QUAD_MESH,
+            gate_drawquadmesh as *const () as usize,
+            &ORIGINAL_DRAW_QUAD_MESH,
+            "drawquadmesh",
+        ),
+        (
+            slots::DRAW_SPRITE_MESH,
+            gate_drawspritemesh as *const () as usize,
+            &ORIGINAL_DRAW_SPRITE_MESH,
+            "drawspritemesh",
+        ),
+        (
+            slots::DRAW_QUAD,
+            gate_drawquad as *const () as usize,
+            &ORIGINAL_DRAW_QUAD,
+            "drawquad",
+        ),
+        (
+            slots::DRAW_LINE_MESH,
+            gate_drawlinemesh as *const () as usize,
+            &ORIGINAL_DRAW_LINE_MESH,
+            "drawlinemesh",
+        ),
+    ];
+    let mut gated = 0_u32;
+    for (address, replacement, original, name) in gates {
+        if !(slots::BASE..=slots::END).contains(&address) {
+            continue;
+        }
+        let current = unsafe { patch::read_u32(address) };
+        if current == 0 || is_ours(current as usize) {
+            continue;
+        }
+        original.store(current as usize, Ordering::SeqCst);
+        unsafe { patch::write_u32(address, replacement as u32) };
+        gated += 1;
+        if log::trace_enabled() {
+            log::trace(format!(
+                "counting gate {name} at {address:#010X} counts calls, then forwards to \
+                 {current:#010X}"
+            ));
+        }
+    }
+    if gated != 0 {
+        log::info(format!(
+            "draw-family diagnostics: {gated} entry(ies) of other draw entries are counted, not \
+             taken over"
         ));
     }
     // Every slot was refused: nothing is shimmed, so the mode must not claim a
@@ -471,8 +603,12 @@ unsafe fn flush_trace_if_due(calls: Option<u64>) {
     let last_call = TRACE_CALLED_AT.swap(now, Ordering::SeqCst);
     // A gap in the traffic is the menu between two races.
     let idle = now.saturating_sub(last_call) >= TRACE_SESSION_GAP.as_millis() as u64;
-    if idle && let Some(trace) = unsafe { TRACE.get() }.as_mut() {
-        trace.finish_session();
+    if idle {
+        if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
+            trace.finish_session();
+        }
+        // The session that just ended owns the misses it produced.
+        reset_misses();
     }
     let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
     let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
@@ -821,8 +957,15 @@ unsafe extern "system" fn draw_trimesh() {
     core::arch::naked_asm!(
         "mov eax, dword ptr [esp]",
         "mov dword ptr [{slot}], eax",
+        // One argument block further up: the caller of the forwarder, when this
+        // submission was asked for by `FUN_0057D780` instead of directly.
+        "mov eax, dword ptr [esp + 0x10]",
+        "mov dword ptr [{outer}], eax",
+        "inc dword ptr [{count}]",
         "jmp {handler}",
         slot = sym RETURN_ADDRESS,
+        outer = sym CALLER_FRAME,
+        count = sym CALL_MESH,
         handler = sym mesh_handler,
     );
 }
@@ -837,11 +980,47 @@ unsafe extern "system" fn draw_tristrip() {
     core::arch::naked_asm!(
         "mov eax, dword ptr [esp]",
         "mov dword ptr [{slot}], eax",
+        "mov eax, dword ptr [esp + 0x10]",
+        "mov dword ptr [{outer}], eax",
+        "inc dword ptr [{count}]",
         "jmp {handler}",
         slot = sym RETURN_ADDRESS,
+        outer = sym CALLER_FRAME,
+        count = sym CALL_STRIP,
         handler = sym strip_handler,
     );
 }
+
+/// One counting gate: counts the call with its caller, then runs the entry.
+///
+/// Generated for the draw entries this build does not absorb through, so a
+/// session says which of them the world geometry actually uses. Nothing is
+/// decoded and nothing is drawn: the tail jump leaves the arguments and the
+/// return address exactly as the engine pushed them.
+macro_rules! counting_gate {
+    ($name:ident, $count:ident, $original:ident) => {
+        #[unsafe(naked)]
+        unsafe extern "system" fn $name() {
+            core::arch::naked_asm!(
+                "inc dword ptr [{count}]",
+                "jmp dword ptr [{original}]",
+                count = sym $count,
+                original = sym $original,
+            );
+        }
+    };
+}
+
+counting_gate!(gate_drawtri, CALL_TRI, ORIGINAL_DRAW_TRI);
+counting_gate!(gate_drawtrifan, CALL_TRI_FAN, ORIGINAL_DRAW_TRI_FAN);
+counting_gate!(gate_drawquadmesh, CALL_QUAD_MESH, ORIGINAL_DRAW_QUAD_MESH);
+counting_gate!(
+    gate_drawspritemesh,
+    CALL_SPRITE_MESH,
+    ORIGINAL_DRAW_SPRITE_MESH
+);
+counting_gate!(gate_drawquad, CALL_QUAD, ORIGINAL_DRAW_QUAD);
+counting_gate!(gate_drawlinemesh, CALL_LINE_MESH, ORIGINAL_DRAW_LINE_MESH);
 
 /// Handles `drawtrimesh`: absorbs the submission, or forwards it.
 ///
@@ -894,9 +1073,35 @@ unsafe fn absorb(
     vertices: *const u8,
     indices: *const i32,
 ) -> bool {
-    let Some(caller) = calls::caller(return_address) else {
+    DRAW_TOTAL.fetch_add(1, Ordering::Relaxed);
+    DRAWS_AT.store(now_ms(), Ordering::SeqCst);
+    let absorbed = unsafe { try_absorb(topology, return_address, count, vertices, indices) };
+    if absorbed {
+        DRAW_ABSORBED.fetch_add(1, Ordering::Relaxed);
+    } else {
+        DRAW_FORWARDED.fetch_add(1, Ordering::Relaxed);
+    }
+    absorbed
+}
+
+/// Decides one submission and buckets it, without counting the outcome.
+///
+/// # Safety
+///
+/// The pointers must be the ones the engine passed to the replaced entry.
+unsafe fn try_absorb(
+    topology: Topology,
+    return_address: usize,
+    count: i32,
+    vertices: *const u8,
+    indices: *const i32,
+) -> bool {
+    let outer = CALLER_FRAME.load(Ordering::Relaxed);
+    let Some(caller) = calls::caller(return_address, outer) else {
+        note_miss(return_address, outer);
         return false;
     };
+    DRAW_ATTRIBUTED.fetch_add(1, Ordering::Relaxed);
     if vertices.is_null() || count <= 0 {
         return false;
     }
@@ -919,6 +1124,7 @@ unsafe fn absorb(
     let Some(texture) = (unsafe { page_texture(texture) }) else {
         return false;
     };
+    DRAW_KNOWN_PAGE.fetch_add(1, Ordering::Relaxed);
     if !ensure_pipeline() {
         return false;
     }
@@ -1382,6 +1588,11 @@ unsafe fn report_stats() {
         return;
     }
     STATS_LOGGED_AT.store(now, Ordering::SeqCst);
+    // A gap in the draw traffic is the menu between two races: what the previous
+    // session missed says nothing about this one.
+    if now.saturating_sub(DRAWS_AT.load(Ordering::SeqCst)) >= TRACE_SESSION_GAP.as_millis() as u64 {
+        reset_misses();
+    }
     if !log::trace_enabled() {
         return;
     }
@@ -1390,6 +1601,88 @@ unsafe fn report_stats() {
         "frame counters: {} bucket(s), {} draw(s), {} absorbed triangle(s), {} forwarded",
         stats.buckets, stats.draws, stats.absorbed_triangles, stats.forwarded_triangles
     ));
+    // Where the geometry actually went. `total` counts every call that reached
+    // one of the draw entries this build holds, `attributed` the ones whose caller
+    // is one of the geometry submitters, `known_page` the ones that also matched a
+    // captured texture page. A session that absorbs nothing is read from here: a
+    // zero `total` means the world is drawn through an entry this build does not
+    // hold, and a `total` with a low `attributed` means the caller list is short.
+    log::trace(format!(
+        "draw shims: total={}, attributed={}, known_page={}, absorbed={}, forwarded={}",
+        DRAW_TOTAL.load(Ordering::Relaxed),
+        DRAW_ATTRIBUTED.load(Ordering::Relaxed),
+        DRAW_KNOWN_PAGE.load(Ordering::Relaxed),
+        DRAW_ABSORBED.load(Ordering::Relaxed),
+        DRAW_FORWARDED.load(Ordering::Relaxed)
+    ));
+    log::trace(format!(
+        "draw slots: trimesh={}, tristrip={}, drawtri={}, drawtrifan={}, drawquadmesh={}, \
+         drawspritemesh={}, drawquad={}, drawlinemesh={}",
+        CALL_MESH.load(Ordering::Relaxed),
+        CALL_STRIP.load(Ordering::Relaxed),
+        CALL_TRI.load(Ordering::Relaxed),
+        CALL_TRI_FAN.load(Ordering::Relaxed),
+        CALL_QUAD_MESH.load(Ordering::Relaxed),
+        CALL_SPRITE_MESH.load(Ordering::Relaxed),
+        CALL_QUAD.load(Ordering::Relaxed),
+        CALL_LINE_MESH.load(Ordering::Relaxed)
+    ));
+    let misses = miss_report();
+    if !misses.is_empty() {
+        log::trace(format!("attribution misses: {misses}"));
+    }
+}
+
+/// Records a return address that matched no geometry submitter.
+fn note_miss(return_address: usize, outer: usize) {
+    // The forwarder's own site names the frame above it, which is the one that
+    // says who asked for the draw.
+    let address = if (calls::FORWARDER_START..=calls::FORWARDER_END).contains(&return_address) {
+        outer
+    } else {
+        return_address
+    };
+    for index in 0..MISS_SLOTS {
+        if MISS_ADDRESS[index].load(Ordering::Relaxed) == address {
+            MISS_COUNT[index].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+    }
+    // Round-robin: the newest miss always has a home, so a race that starts after
+    // a busy front end still appears here.
+    let index = MISS_NEXT.fetch_add(1, Ordering::Relaxed) % MISS_SLOTS;
+    MISS_ADDRESS[index].store(address, Ordering::Relaxed);
+    MISS_COUNT[index].store(1, Ordering::Relaxed);
+}
+
+/// Forgets the attribution-miss table.
+///
+/// Called on a session boundary - a gap in the draw traffic, or a finished
+/// material-trace session - so the addresses a session reports belong to it.
+pub fn reset_misses() {
+    for index in 0..MISS_SLOTS {
+        MISS_ADDRESS[index].store(0, Ordering::Relaxed);
+        MISS_COUNT[index].store(0, Ordering::Relaxed);
+    }
+    MISS_NEXT.store(0, Ordering::Relaxed);
+}
+
+/// The five most frequent attribution misses, as one log clause.
+fn miss_report() -> String {
+    let mut entries: Vec<(usize, u32)> = (0..MISS_SLOTS)
+        .filter_map(|index| {
+            let address = MISS_ADDRESS[index].load(Ordering::Relaxed);
+            let count = MISS_COUNT[index].load(Ordering::Relaxed);
+            (address != 0 && count != 0).then_some((address, count))
+        })
+        .collect();
+    entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1));
+    entries
+        .iter()
+        .take(5)
+        .map(|(address, count)| format!("{address:#010X}x{count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -1466,6 +1759,120 @@ mod tests {
     }
 
     #[test]
+    fn every_draw_call_is_counted_even_when_nothing_is_absorbed() {
+        // The defect the first fully armed session exposed: a submission that
+        // nobody recognised left every counter at zero, so the log could not say
+        // whether the shim ran at all.
+        let _serial = serial();
+        install_recorders();
+        reset();
+        let total = DRAW_TOTAL.load(Ordering::Relaxed);
+        let forwarded = DRAW_FORWARDED.load(Ordering::Relaxed);
+        let misses = miss_report();
+
+        RETURN_ADDRESS.store(0x0040_1234, Ordering::SeqCst);
+        CALLER_FRAME.store(0, Ordering::SeqCst);
+        let vertices = [0_u8; 40];
+        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
+
+        assert_eq!(DRAW_TOTAL.load(Ordering::Relaxed), total + 1, "counted");
+        assert_eq!(
+            DRAW_FORWARDED.load(Ordering::Relaxed),
+            forwarded + 1,
+            "an unattributed submission is forwarded, and counted as forwarded"
+        );
+        assert!(
+            miss_report().contains("0x00401234"),
+            "the address that owned no caller is named: {} -> {}",
+            misses,
+            miss_report()
+        );
+    }
+
+    #[test]
+    fn the_miss_table_keeps_the_newest_addresses() {
+        // A front-end warm-up produces its own misses; round-robin eviction means
+        // the race that follows still appears in the table instead of being
+        // crowded out of a fill-once list.
+        let _serial = serial();
+        reset_misses();
+        for index in 0..16_u32 {
+            note_miss(0x0040_0000 + index as usize * 0x10, 0);
+        }
+        let kept: Vec<usize> = (0..MISS_SLOTS)
+            .map(|index| MISS_ADDRESS[index].load(Ordering::Relaxed))
+            .filter(|address| *address != 0)
+            .collect();
+        assert_eq!(kept.len(), MISS_SLOTS, "the table is full, not stuck");
+        let oldest_kept = kept.iter().copied().min().expect("entries");
+        assert_eq!(
+            oldest_kept,
+            0x0040_0000 + 8 * 0x10,
+            "the eight oldest misses were evicted"
+        );
+        assert!(
+            kept.contains(&(0x0040_0000 + 15 * 0x10)),
+            "the newest miss is present"
+        );
+        reset_misses();
+        assert_eq!(miss_report(), "", "a reset forgets everything");
+    }
+
+    #[test]
+    fn a_counting_gate_counts_and_forwards_to_the_stored_original() {
+        // The gates are naked thunks with `sym` operands: a wrong symbol or a
+        // clobbered register would be invisible until a live session. This calls
+        // one the way the engine does and watches both effects.
+        let _serial = serial();
+        static GATED: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn recorder() {
+            GATED.fetch_add(1, Ordering::SeqCst);
+        }
+        ORIGINAL_DRAW_TRI.store(recorder as *const () as usize, Ordering::SeqCst);
+        let before = CALL_TRI.load(Ordering::SeqCst);
+        GATED.store(0, Ordering::SeqCst);
+
+        let gate: unsafe extern "system" fn() =
+            unsafe { core::mem::transmute(gate_drawtri as *const ()) };
+        unsafe { gate() };
+
+        assert_eq!(CALL_TRI.load(Ordering::SeqCst), before + 1, "counted");
+        assert_eq!(
+            GATED.load(Ordering::SeqCst),
+            1,
+            "the tail jump reached the entry the gate stored"
+        );
+    }
+
+    #[test]
+    fn a_draw_asked_for_through_the_forwarder_is_attributed_to_its_real_caller() {
+        // `FUN_0057D780` calls the table itself, so the shim sees the forwarder's
+        // own site. The frame above it is the submitter, and that is what has to be
+        // attributed - otherwise the whole world is forwarded unattributed.
+        let _serial = serial();
+        install_recorders();
+        reset();
+        let attributed = DRAW_ATTRIBUTED.load(Ordering::Relaxed);
+        let misses = miss_report();
+
+        RETURN_ADDRESS.store(0x0057_D79E, Ordering::SeqCst);
+        CALLER_FRAME.store(0x0054_22FB, Ordering::SeqCst);
+        let vertices = [0_u8; 40];
+        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
+
+        assert_eq!(
+            DRAW_ATTRIBUTED.load(Ordering::Relaxed),
+            attributed + 1,
+            "the real caller's frame is the one that counts"
+        );
+        assert_eq!(
+            miss_report(),
+            misses,
+            "an attributed submission is not an attribution miss"
+        );
+    }
+
+    #[test]
     fn the_naked_shim_passes_the_return_address_and_the_three_arguments() {
         let _serial = serial();
         install_recorders();
@@ -1538,14 +1945,16 @@ mod tests {
     }
 
     #[test]
-    fn a_draw_from_outside_the_four_callers_is_forwarded() {
+    fn a_draw_from_outside_the_six_submitters_is_forwarded() {
         let _serial = serial();
         install_recorders();
         reset();
         select_page(calls::Selection::FirstSeen);
         let vertices = [0_u8; 120];
-        // A return address outside every track submission function.
+        // A return address outside every geometry submitter, and no frame above it
+        // that would be attributed instead.
         RETURN_ADDRESS.store(0x0057_D798 + 6, Ordering::SeqCst);
+        CALLER_FRAME.store(0, Ordering::SeqCst);
         unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
         assert_eq!(
             FORWARDED.lock().expect("not poisoned").draw.len(),

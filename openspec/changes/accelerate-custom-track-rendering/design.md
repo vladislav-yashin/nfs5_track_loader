@@ -401,6 +401,65 @@ attach can be read from the session log - and if no route attaches at all, the
 `d3d11.dll` line is repeated in the refusal so a default-log session still carries
 the decisive fact.
 
+### The submission path is six siblings and one forwarder
+
+The first fully armed in-game run replaced all 13 entries and captured the device,
+the frame and 788 texture pages, and still absorbed nothing: the per-second
+counters read zero for the whole race. The counters were the reason the cause was
+not readable - they only counted submissions that had already been attributed, so
+"zero" meant either "the shims never ran" or "every call was forwarded without
+being recognised", and the log could not tell the two apart. Both possibilities
+were then settled from the disassembly rather than from a guess:
+
+- **Enhanced is not rerouting the render path.** Its three mid-hooks on
+  `RaceRenderFrame 0x004689C0`, `RaceRenderCheck 0x00415C6E` and
+  `RaceAfterRender 0x00415C7F` record a timestamp, clear a skip-render flag and
+  interpolate/restore the scene transform; none of them touches a draw call or the
+  dispatch table.
+- **The world does not use a different draw slot.** Counting every
+  `call dword ptr [0x006BD9XX]` in the executable: `drawtrimesh@12` has 7 sites,
+  `drawtristrip@12` 2, `drawquad@16` 5 (2D), `drawlinemesh@12` 1,
+  `drawquadmesh@12` 1 - and `drawtri@12`, `drawtrifan@12`, `drawspritemesh@12`,
+  `drawpointmesh@12`, `drawline@8`, `drawsprite@8` have **none at all**. Whatever
+  the race draws, if it reaches the plug-in through the table it reaches it through
+  `drawtrimesh@12` or `drawtristrip@12`, which this build holds.
+- **The caller list was short, and one caller was invisible.** Two more functions
+  submit through `drawtrimesh@12` with the same staging object and the same three
+  arguments - `FUN_00545AD0` (site `0x00546E17`) and `FUN_00546E50` (site
+  `0x00548372`) - and they are called from the same dispatcher as the first four
+  (`0x0053F72F` and `0x0053F90D`, against `0x0053F6CF`, `0x0053F70F`,
+  `0x0053F937`, `0x0053F961`). Worse, `FUN_0057D780(count, vertices, indices)` is
+  a ten-call-site forwarder that calls `drawtrimesh@12` itself - it reads a cached
+  pointer at `0x006ABE10` that nothing in the executable ever writes, so the table
+  path is always the one taken - and a submission that arrives that way reports
+  `0x0057D79E`, the forwarder's own return address, for every caller in the game.
+  Attribution therefore failed for all of that traffic, and the failure was silent.
+
+`render::calls` now knows six submitters and peels one frame: when the return
+address falls inside `FUN_0057D780`, the caller is the return address one argument
+block further up (`[esp+0x10]`), which the naked draw shim captures alongside
+`[esp]`. The counting gates on the other draw-family entries exist so that a
+future session cannot be ambiguous again: they increment a counter and tail-jump
+to the entry they replaced, so nothing about the draw changes.
+
+What the next session's log has to settle, and how it is read:
+
+| observation | conclusion |
+| --- | --- |
+| `draw shims: total=0` | the geometry never reaches these two entries; the interception itself is wrong |
+| `total>0, attributed=0` | the caller list is still short: `attribution misses:` names the top five addresses |
+| `attributed>0, known_page=0` | the submissions come from a submitter, but their texture is not the chosen page |
+| `known_page>0, absorbed=0` | the page matched, so the remaining refusal is stride, span or pipeline |
+| `absorbed>0` | the takeover is drawing; what is left is image and frame rate |
+
+The old counters could not distinguish the first four; these can.
+
+For task 2.2 the same session produced the custom-track side of the material
+trace: one session, `calls=929792 out_of_range=0`, state id `10` (blend enable) set
+140 158 times with last value `2`, state id `24` (alpha test) 77 234 times. The
+analyser already reads one file with several sessions or two files, so the retail
+lap can be diffed against it as soon as the owner runs one.
+
 ### `setvideomode`'s arguments are a mode index, not a frame size
 
 The arming run's log also carried `logical frame 1x2 in window 0x00000000`, and the

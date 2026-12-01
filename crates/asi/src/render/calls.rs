@@ -1,10 +1,11 @@
 //! Attribution of a submission call to the track geometry pass.
 //!
-//! World geometry reaches the renderer plug-in from exactly four sibling
-//! functions. Each of them stages pre-transformed vertices into the submitting
-//! object and ends with one or two draw calls, so a call's *return address* is
-//! enough to tell where it came from: `[esp]` on entry names the caller, and no
-//! call site has to be patched.
+//! World geometry reaches the renderer plug-in from a family of sibling
+//! functions, all called from one dispatcher near `0x0053F6C0`. Each stages
+//! pre-transformed vertices into the submitting object - count at `+0x10C04`,
+//! vertices at `+0x434`, indices at `+0x10034` - and ends with a draw call, so a
+//! call's *return address* is enough to tell where it came from: `[esp]` on entry
+//! names the caller, and no call site has to be patched.
 //!
 //! | function | range | draw sites |
 //! | --- | --- | --- |
@@ -12,17 +13,35 @@
 //! | `FUN_00542330` | `0x00542330..=0x00543ADE` | `0x00543AB3` strip, `0x00543AC2` mesh |
 //! | `FUN_00543AE0` | `0x00543AE0..=0x00544A16` | `0x005449FA` mesh |
 //! | `FUN_00544A20` | `0x00544A20..=0x00545AC7` | `0x00545AAB` mesh |
+//! | `FUN_00545AD0` | `0x00545AD0..=0x00546E4A` | `0x00546E17` mesh |
+//! | `FUN_00546E50` | `0x00546E50..=0x005483BD` | `0x00548372` mesh |
 //!
-//! Both variants of a site push the same three arguments before branching -
-//! count, vertex array, index array - so `drawtristrip@12` is the indexed strip
-//! form, not a count-only call: at `0x005422F5` the engine pushes
+//! The last two were added after the first fully armed in-game run absorbed
+//! nothing: they are called from the same dispatcher as the first four
+//! (`0x0053F72F` and `0x0053F90D`, against `0x0053F6CF`, `0x0053F70F`,
+//! `0x0053F937` and `0x0053F961`), they submit through the same
+//! `drawtrimesh@12` entry, and they push the same three arguments from the same
+//! three staging offsets. A caller list that stops at the fourth function
+//! therefore forwards the world untouched.
+//!
+//! Both variants of the strip sites push the same three arguments before
+//! branching - count, vertex array, index array - so `drawtristrip@12` is the
+//! indexed strip form, not a count-only call: at `0x005422F5` the engine pushes
 //! `[ebx+0x10034]`, `[ebx+0x434]` and `[ebx+0x10C04]` on both paths.
 //!
-//! Draw calls from anywhere else - the platform layer at `0x0057D798`, the
-//! sprite paths, the front end - carry a return address outside these ranges and
-//! are forwarded untouched.
+//! One more indirection has to be peeled. `FUN_0057D780(count, vertices, indices)`
+//! is a thin forwarder that calls `drawtrimesh@12` through the table - it reads a
+//! cached pointer at `0x006ABE10` that nothing in the executable ever writes, so
+//! the table path is the one taken - and ten call sites use it. A submission that
+//! arrives that way reports `0x0057D79E` as its return address, whoever really
+//! asked for the draw, so [`caller`] follows one more frame for it: the forwarder
+//! pushes exactly its three arguments, which puts the real caller's return address
+//! at `[esp+0x10]` inside the shim.
+//!
+//! Draw calls from anywhere else - the sprite paths, the front end - carry a return
+//! address outside these ranges and are forwarded untouched.
 
-/// The four functions that submit world geometry.
+/// The sibling functions that submit geometry through the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caller {
     /// Symbol name used in the log.
@@ -31,8 +50,8 @@ pub struct Caller {
     pub end: usize,
 }
 
-/// The world-geometry submitters, in address order.
-pub const CALLERS: [Caller; 4] = [
+/// The submitters, in address order.
+pub const CALLERS: [Caller; 6] = [
     Caller {
         name: "FUN_00540ce0",
         start: 0x0054_0CE0,
@@ -53,20 +72,47 @@ pub const CALLERS: [Caller; 4] = [
         start: 0x0054_4A20,
         end: 0x0054_5AC7,
     },
+    Caller {
+        name: "FUN_00545ad0",
+        start: 0x0054_5AD0,
+        end: 0x0054_6E4A,
+    },
+    Caller {
+        name: "FUN_00546e50",
+        start: 0x0054_6E50,
+        end: 0x0054_83BD,
+    },
 ];
+
+/// First byte of the forwarder that calls the table on somebody else's behalf.
+pub const FORWARDER_START: usize = 0x0057_D780;
+/// Last byte of the forwarder.
+pub const FORWARDER_END: usize = 0x0057_D7B4;
 
 /// The caller that owns a return address, if any.
 ///
+/// `return_address` is the value `[esp]` held on entry to the shim and `outer` the
+/// value one argument block further up, which is where the real caller's return
+/// address sits when the draw came through [`FORWARDER_START`].
+///
 /// The ranges are the ones the disassembler reports for the functions, and a
 /// return address of a call at the very end of a function falls inside them, so
-/// no slack is needed: the return addresses of all five documented sites
-/// (`site + 6`, the length of `call dword ptr [abs32]`) land inside their
-/// owning range.
+/// no slack is needed: the return addresses of the eight direct sites (two strip,
+/// six mesh, `site + 6` because `call dword ptr [abs32]` is six bytes) all land
+/// inside the range that owns them. The forwarder's internal site at
+/// `0x0057D79E` owns nothing by design: it is recognised, and the frame above it
+/// is used instead.
 #[must_use]
-pub fn caller(return_address: usize) -> Option<&'static Caller> {
+pub fn caller(return_address: usize, outer: usize) -> Option<&'static Caller> {
+    let address = if (FORWARDER_START..=FORWARDER_END).contains(&return_address) {
+        // The draw was asked for by whoever called the forwarder.
+        outer
+    } else {
+        return_address
+    };
     CALLERS
         .iter()
-        .find(|caller| (caller.start..=caller.end).contains(&return_address))
+        .find(|caller| (caller.start..=caller.end).contains(&address))
 }
 
 /// How the game describes the primitive.
@@ -323,8 +369,15 @@ mod tests {
     const TRISTRIP_SITE: usize = 0x0054_22F5;
     const MESH_SITE_2: usize = 0x0054_3AC2;
 
+    /// A direct submission: the shim sees the caller's return address on the top
+    /// of the stack, and the frame above it is irrelevant.
+    fn direct(site: usize) -> Option<&'static Caller> {
+        caller(site + 6, 0)
+    }
+
     #[test]
     fn every_documented_site_attributes_to_its_owner() {
+        // The seven sites that call `drawtrimesh@12` / `drawtristrip@12` directly.
         for (site, owner) in [
             (0x0054_22F5, "FUN_00540ce0"),
             (0x0054_2304, "FUN_00540ce0"),
@@ -332,9 +385,11 @@ mod tests {
             (0x0054_3AC2, "FUN_00542330"),
             (0x0054_49FA, "FUN_00543ae0"),
             (0x0054_5AAB, "FUN_00544a20"),
+            (0x0054_6E17, "FUN_00545ad0"),
+            (0x0054_8372, "FUN_00546e50"),
         ] {
             let return_address = site + 6;
-            let caller = caller(return_address).unwrap_or_else(|| {
+            let caller = direct(site).unwrap_or_else(|| {
                 panic!("{site:#010X} returns to {return_address:#010X}, which owns no caller")
             });
             assert_eq!(caller.name, owner, "site {site:#010X}");
@@ -342,23 +397,45 @@ mod tests {
     }
 
     #[test]
-    fn other_draw_sites_are_not_world_geometry() {
-        // The platform-layer and sprite draw sites the evidence names.
-        for site in [
-            0x0057_D798,
-            0x0054_6E17,
-            0x0054_2304_usize + 0x10000,
-            0x0054_8372,
-        ] {
-            assert_eq!(caller(site + 6), None, "site {site:#010X} must not absorb");
-        }
-        assert_eq!(caller(0), None);
+    fn a_submission_through_the_forwarder_is_attributed_to_its_real_caller() {
+        // `FUN_0057D780(count, vertices, indices)` calls the table itself, so the
+        // shim sees its own site as the return address. One argument block further
+        // up is the caller that asked for the draw.
+        let through = 0x0057_D798 + 6;
         assert_eq!(
-            caller(0x0054_0CDF),
+            caller(through, 0),
+            None,
+            "the forwarder itself owns nothing"
+        );
+        assert_eq!(
+            caller(through, 0x0054_22FB).map(|c| c.name),
+            Some("FUN_00540ce0"),
+            "the real caller is one frame up"
+        );
+        assert_eq!(
+            caller(through, 0x0054_8378).map(|c| c.name),
+            Some("FUN_00546e50")
+        );
+        // And a frame that owns nothing still owns nothing.
+        assert_eq!(caller(through, 0x0040_1234), None);
+    }
+
+    #[test]
+    fn other_draw_sites_are_not_world_geometry() {
+        for site in [0x0046_7D16_usize, 0x0057_2E82, 0x0056_DD70, 0x0054_91FD] {
+            assert_eq!(direct(site), None, "site {site:#010X} must not absorb");
+        }
+        assert_eq!(caller(0, 0), None);
+        assert_eq!(
+            caller(0x0054_0CDF, 0),
             None,
             "one byte before the first caller"
         );
-        assert_eq!(caller(0x0054_5AC8), None, "one byte after the last caller");
+        assert_eq!(
+            caller(0x0054_83BE, 0),
+            None,
+            "one byte after the last caller"
+        );
     }
 
     #[test]
@@ -501,11 +578,11 @@ mod tests {
     #[test]
     fn the_two_sites_the_task_names_are_attributed() {
         assert_eq!(
-            caller(TRISTRIP_SITE + 6).map(|c| c.name),
+            caller(TRISTRIP_SITE + 6, 0).map(|c| c.name),
             Some("FUN_00540ce0")
         );
         assert_eq!(
-            caller(MESH_SITE_2 + 6).map(|c| c.name),
+            caller(MESH_SITE_2 + 6, 0).map(|c| c.name),
             Some("FUN_00542330")
         );
     }
