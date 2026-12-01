@@ -45,13 +45,15 @@ Consequences the implementation holds to:
 - Only the five entries this milestone draws through are replaced - `setstate@8`, `getstate@4`,
   `settexture@4`, `drawtrimesh@12`, `drawtristrip@12` - and each replaced value is read back before
   the write, so the plug-in's own pointer is what every forwarded call reaches.
-- The table is verified against the plug-in's *resolved exports* first. If any overwritten slot does
-  not reproduce the export the engine actually received, nothing is replaced, the reason is logged and
-  acceleration is refused. The loader's file layer, catalogue injection and display names are
+- The table is verified against the plug-in's *resolved exports* first. If the table is not the
+  plug-in's - fewer than 24 of 36 slots reproduce its exports - or an entry this build replaces is
+  neither its export nor a pointer inside a loaded module, nothing is replaced, the reason is logged
+  and acceleration is refused. The loader's file layer, catalogue injection and display names are
   untouched by that refusal. Those exports are taken two ways - from the resolution the engine was
-  observed making, and from the loaded module's own export directory - because the engine's load is
-  not always observable (see "The takeover arms from the engine's own renderer calls, not from the
-  load").
+  observed making, and from the loaded module's own export directory as `base + rva` - because the
+  engine's load is not always observable and a middleware legitimately wraps some entries: see "The
+  takeover arms from the engine's own renderer calls, not from the load" and "An export is a virtual
+  address, and a wrapped entry is forwarded through".
 - The table is not contiguous (`0x006BD918`, `0x006BD980`, `0x006BD998`, `0x006BD9A0` and `0x006BD9A4`
   hold unrelated data), so slots are named explicitly and a write outside
   `0x006BD910..=0x006BD9B8` is refused rather than attempted.
@@ -279,6 +281,59 @@ one INFO line naming the module when the table is rewritten (with how many slots
 entries were replaced), one ERROR line per distinct refusal reason, and one INFO line on the first
 submission the build actually absorbs. A session that does nothing must say which of those points it
 stopped at.
+
+### An export is a virtual address, and a wrapped entry is forwarded through
+
+Two defects in the first arming build came out of one refusal line, and both are
+recorded here because neither is visible from the code alone.
+
+The plug-in is loaded at `0x736B0000`, and the table holds absolute addresses
+(`drawspritemesh@12` at `0x006BD910` held `0x736BCC73`). The export walk read the
+export directory correctly and then returned the entry as stored there - an RVA,
+`0x0000CC73` - so no slot ever matched, on any module, with any table. The walk
+now returns `base + rva` (`crate::pe::Exports`), and the tests are built on a
+table at a non-zero base with one case that runs the same image at base zero and
+at `0x736B0000`: at base zero the bug is invisible, which is exactly why the
+first round's synthetic tables passed.
+
+The second defect is composition. Five of the 36 slots do not hold `dx11z.dll`
+exports at all in the owner's installation, because NFS5 Enhanced wraps those
+calls:
+
+| slot | content | inside |
+| --- | --- | --- |
+| `pageflip@0` (`0x006BD948`) | `0x720ED5D5` | `nfs5_enhanced.asi` |
+| `setvideomode@12` (`0x006BD958`) | `0x720F3E58` | `nfs5_enhanced.asi` |
+| `readrect@20` (`0x006BD96C`) | `0x720EA849` | `nfs5_enhanced.asi` |
+| `treset@0` (`0x006BD988`) | `0x720F3EB1` | `nfs5_enhanced.asi` |
+| `window@4` (`0x006BD9B0`) | `0x00575980` | the game image (code) |
+
+Unanimity therefore cannot be the acceptance rule: the table is not the plug-in's
+in five places and is still the plug-in's table. Acceptance is now:
+
+- a slot is the plug-in's when its content equals the export the plug-in resolves
+  for that name (base added);
+- a slot is *foreign* - acceptable, and to be forwarded through - when its content
+  resolves inside any loaded module;
+- the table is the plug-in's when at least `MAJORITY` (24) of the 36 slots are the
+  plug-in's; the recorded configuration reaches 31;
+- every entry this build replaces must be either the plug-in's export or a foreign
+  thunk, and the arm is refused, naming the slot, when it is neither (an unmapped
+  pointer is not a wrapper: there would be nothing to forward to).
+
+The forwarding itself needs no new mechanism: `shims::install` reads each entry
+before replacing it and stores that value as the entry's `ORIGINAL_*`, so our
+`pageflip` shim calls Enhanced's pageflip thunk rather than `dx11z.dll` directly,
+and every other replaced entry behaves the same way. Enhanced's wrapper therefore
+stays in the chain and keeps whatever bookkeeping it does. The per-slot case is
+logged once, as `slot pageflip@0 at 0x006BD948 holds a foreign thunk at
+0x720ED5D5 (<path to nfs5_enhanced.asi>); forwarding through it`, so a future
+composition change is readable from one line.
+
+What is *not* claimed: whether Enhanced's wrappers do anything that assumes they
+see our draws. If a run shows the image correct with acceleration on, the chain is
+transparent; if it shows a wrapper-side artefact, this table and the log lines
+above say which five calls could be involved.
 
 ### The material trace writes on a boundary the player reaches
 

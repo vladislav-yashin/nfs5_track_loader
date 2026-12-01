@@ -134,40 +134,90 @@ pub const REQUIRED: [usize; 13] = [
     CLEAR_WINDOW,
 ];
 
-/// One slot whose stored pointer is not the plug-in's export.
+/// How one slot's content relates to the module that owns the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Mismatch {
+pub enum State {
+    /// The dword is the owner module's export for that name.
+    Export,
+    /// The dword is a pointer inside another loaded module - a middleware's
+    /// wrapper on the same call. It is acceptable, and the shim has to forward
+    /// through it so the wrapper stays in the chain.
+    Foreign { module: usize },
+    /// The dword is empty, unreadable, or points into no loaded module.
+    Unresolved,
+}
+
+/// One slot, its expected export and what it actually holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
     pub name: &'static str,
     pub address: usize,
-    /// Address the plug-in exports, or `None` when it has no such export.
+    /// Address the owner module exports, or `None` when it has no such export.
     pub expected: Option<u32>,
     /// Value currently in the table, or `None` when the slot is unreadable.
     pub found: Option<u32>,
+    pub state: State,
 }
+
+impl Entry {
+    /// `true` when this is an entry the build replaces.
+    #[must_use]
+    pub fn is_required(&self) -> bool {
+        REQUIRED.contains(&self.address)
+    }
+}
+
+/// How many of the 36 slots must reproduce the plug-in's exports before the
+/// table is accepted as that plug-in's.
+///
+/// The identity is confirmed by a majority, not by unanimity, because a
+/// middleware legitimately wraps some entries: on the reference installation 31
+/// of 36 match `dx11z.dll` and five hold thunks elsewhere.
+pub const MAJORITY: usize = 24;
 
 /// Result of comparing the table against the loaded plug-in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
-    /// Slots whose stored pointer is the plug-in's export.
+    /// Every slot, in table order.
+    pub entries: Vec<Entry>,
+    /// Slots that hold the owner's export.
     pub matched: usize,
-    pub mismatches: Vec<Mismatch>,
 }
 
 impl Inventory {
     /// `true` when every slot reproduces the plug-in's exports.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.mismatches.is_empty() && self.matched == SLOTS.len()
+        self.matched == SLOTS.len()
     }
 
-    /// `true` when every slot this build overwrites verifies, which is the
-    /// condition for patching even if some unrelated slot disagrees.
+    /// `true` when enough slots reproduce the plug-in's exports for the table to
+    /// be that plug-in's.
+    #[must_use]
+    pub fn identity_confirmed(&self) -> bool {
+        self.matched >= MAJORITY
+    }
+
+    /// The slots that hold a pointer into another loaded module.
+    pub fn foreign(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.state, State::Foreign { .. }))
+    }
+
+    /// The entries this build may not replace: a required slot whose content is
+    /// not the owner's export and not a pointer inside any loaded module.
+    pub fn refusals(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_required() && entry.state == State::Unresolved)
+    }
+
+    /// `true` when the table is this build's plug-in and every entry it replaces
+    /// is either the plug-in's export or a wrapper to forward through.
     #[must_use]
     pub fn is_patchable(&self) -> bool {
-        !self
-            .mismatches
-            .iter()
-            .any(|mismatch| REQUIRED.contains(&mismatch.address))
+        self.identity_confirmed() && self.refusals().next().is_none()
     }
 
     /// One clause per disagreement, naming the slot that caused it.
@@ -178,18 +228,30 @@ impl Inventory {
             self.matched,
             SLOTS.len()
         );
-        for mismatch in &self.mismatches {
-            let expected = mismatch.expected.map_or_else(
+        for entry in self
+            .entries
+            .iter()
+            .filter(|entry| entry.state == State::Unresolved)
+        {
+            let expected = entry.expected.map_or_else(
                 || "no such export".to_owned(),
                 |value| format!("{value:#010X}"),
             );
-            let found = mismatch
+            let found = entry
                 .found
                 .map_or_else(|| "unreadable".to_owned(), |value| format!("{value:#010X}"));
             text.push_str(&format!(
                 "; {} at {:#010X} holds {found}, export is {expected}",
-                mismatch.name, mismatch.address
+                entry.name, entry.address
             ));
+        }
+        for entry in self.foreign() {
+            if let State::Foreign { module } = entry.state {
+                text.push_str(&format!(
+                    "; {} at {:#010X} holds a thunk in the module at {module:#010X}",
+                    entry.name, entry.address
+                ));
+            }
         }
         text
     }
@@ -198,25 +260,36 @@ impl Inventory {
 /// Compares every table slot against the loaded plug-in.
 ///
 /// `read` returns the dword currently stored at an address, `resolve` returns
-/// the address the plug-in exports for a name. Both are injected so the check
-/// can be exercised without a live game process.
+/// the address the plug-in exports for a name, and `module_of` names the module a
+/// pointer belongs to. All three are injected so the check can be exercised
+/// without a live game process.
 pub fn verify(
     read: impl Fn(usize) -> Option<u32>,
     resolve: impl Fn(&str) -> Option<u32>,
+    module_of: impl Fn(u32) -> Option<usize>,
 ) -> Inventory {
     let mut inventory = Inventory::default();
-    for entry in SLOTS {
-        let expected = resolve(&entry.export());
-        let found = read(entry.address);
-        match (expected, found) {
-            (Some(expected), Some(found)) if expected == found => inventory.matched += 1,
-            _ => inventory.mismatches.push(Mismatch {
-                name: entry.name,
-                address: entry.address,
-                expected,
-                found,
-            }),
+    for slot in SLOTS {
+        let expected = resolve(&slot.export());
+        let found = read(slot.address);
+        let state = match (expected, found) {
+            (Some(expected), Some(found)) if expected == found => State::Export,
+            (_, Some(found)) => match module_of(found) {
+                Some(module) if module != 0 => State::Foreign { module },
+                _ => State::Unresolved,
+            },
+            _ => State::Unresolved,
+        };
+        if state == State::Export {
+            inventory.matched += 1;
         }
+        inventory.entries.push(Entry {
+            name: slot.name,
+            address: slot.address,
+            expected,
+            found,
+            state,
+        });
     }
     inventory
 }
@@ -237,12 +310,17 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    /// A synthetic plug-in whose exports sit at made-up addresses.
+    /// A synthetic plug-in whose exports sit at made-up addresses inside the
+    /// module at `0x736B_0000` - the base the owner's session recorded.
+    const DRIVER: u32 = 0x736B_0000;
+    /// The middleware's module, as the owner's session recorded it.
+    const ENHANCED: usize = 0x720E_0000;
+
     fn plugin() -> HashMap<String, u32> {
         SLOTS
             .iter()
             .enumerate()
-            .map(|(index, slot)| (slot.export(), 0x1000_0000 + index as u32 * 0x40))
+            .map(|(index, slot)| (slot.export(), DRIVER + index as u32 * 0x40))
             .collect()
     }
 
@@ -257,11 +335,35 @@ mod tests {
             .collect()
     }
 
-    fn check(plugin: &HashMap<String, u32>, table: &HashMap<usize, u32>) -> Inventory {
+    /// The modules a pointer may land in: the plug-in's and the middleware's.
+    fn modules() -> HashMap<u32, usize> {
+        let mut modules = HashMap::new();
+        for index in 0..SLOTS.len() as u32 {
+            modules.insert(DRIVER + index * 0x40, DRIVER as usize);
+        }
+        modules.insert(0x720E_D5D5, ENHANCED);
+        modules.insert(0x720F_3E58, ENHANCED);
+        modules.insert(0x720E_A849, ENHANCED);
+        modules.insert(0x720F_3EB1, ENHANCED);
+        // `window@4` holds code in the game image itself.
+        modules.insert(0x0057_5980, 0x0040_0000);
+        modules
+    }
+
+    fn check(
+        plugin: &HashMap<String, u32>,
+        table: &HashMap<usize, u32>,
+        modules: &HashMap<u32, usize>,
+    ) -> Inventory {
         verify(
             |address| table.get(&address).copied(),
             |name| plugin.get(name).copied(),
+            |value| modules.get(&value).copied(),
         )
+    }
+
+    fn checked(plugin: &HashMap<String, u32>, table: &HashMap<usize, u32>) -> Inventory {
+        check(plugin, table, &modules())
     }
 
     #[test]
@@ -313,77 +415,158 @@ mod tests {
     #[test]
     fn a_matching_plug_in_verifies_completely_and_is_patchable() {
         let plugin = plugin();
-        let inventory = check(&plugin, &table(&plugin));
+        let inventory = checked(&plugin, &table(&plugin));
         assert!(inventory.is_complete(), "{}", inventory.report());
+        assert!(inventory.identity_confirmed());
         assert!(inventory.is_patchable());
         assert_eq!(inventory.matched, SLOTS.len());
-        assert!(inventory.mismatches.is_empty());
+        assert!(inventory.foreign().next().is_none());
+        assert!(inventory.refusals().next().is_none());
     }
 
     #[test]
-    fn a_wrong_pointer_refuses_patching_when_it_is_a_required_slot() {
+    fn the_reference_configuration_is_patchable_through_its_five_wrapped_slots() {
+        // The owner's session: five slots do not hold `dx11z.dll` exports.
+        // `pageflip@0`, `setvideomode@12`, `readrect@20` and `treset@0` hold
+        // thunks in `nfs5_enhanced.asi`; `window@4` holds game-image code.
+        const READRECT: usize = 0x006B_D96C;
+        const TRESET: usize = 0x006B_D988;
+        let plugin = plugin();
+        let mut table = table(&plugin);
+        table.insert(PAGE_FLIP, 0x720E_D5D5);
+        table.insert(SET_VIDEO_MODE, 0x720F_3E58);
+        table.insert(READRECT, 0x720E_A849);
+        table.insert(TRESET, 0x720F_3EB1);
+        table.insert(WINDOW, 0x0057_5980);
+        let inventory = checked(&plugin, &table);
+        assert_eq!(inventory.matched, 31, "{}", inventory.report());
+        assert!(!inventory.is_complete());
+        assert_eq!(inventory.foreign().count(), 5);
+        assert!(inventory.identity_confirmed());
+        assert!(
+            inventory.is_patchable(),
+            "wrapped slots are forwarded through, not refused: {}",
+            inventory.report()
+        );
+        // Every wrapped slot the build replaces is accepted, and its state names
+        // the module it must forward into.
+        for address in [PAGE_FLIP, SET_VIDEO_MODE, WINDOW] {
+            let entry = inventory
+                .entries
+                .iter()
+                .find(|entry| entry.address == address)
+                .expect("documented slot");
+            assert!(entry.is_required());
+            assert!(
+                matches!(entry.state, State::Foreign { .. }),
+                "{} should be foreign",
+                entry.name
+            );
+        }
+        assert!(
+            inventory
+                .report()
+                .contains("holds a thunk in the module at")
+        );
+    }
+
+    #[test]
+    fn a_required_slot_that_points_into_no_module_is_refused() {
         let plugin = plugin();
         let mut table = table(&plugin);
         table.insert(DRAW_TRIMESH, 0xDEAD_BEEF);
-        let inventory = check(&plugin, &table);
-        assert!(!inventory.is_complete());
+        let inventory = checked(&plugin, &table);
         assert!(!inventory.is_patchable());
-        assert_eq!(inventory.mismatches.len(), 1);
-        assert_eq!(inventory.mismatches[0].name, "drawtrimesh@12");
-        assert_eq!(inventory.mismatches[0].found, Some(0xDEAD_BEEF));
+        let refusal = inventory.refusals().next().expect("one refusal");
+        assert_eq!(refusal.name, "drawtrimesh@12");
+        assert_eq!(refusal.state, State::Unresolved);
+        assert_eq!(refusal.found, Some(0xDEAD_BEEF));
         assert!(inventory.report().contains("drawtrimesh@12"));
     }
 
     #[test]
-    fn an_unrelated_wrong_pointer_is_reported_without_blocking_patching() {
+    fn a_table_without_a_majority_of_exports_is_refused() {
+        let plugin = plugin();
+        // Every slot holds a pointer inside a loaded module, but only 23 are this
+        // plug-in's exports: the table is somebody else's.
+        let mut table = table(&plugin);
+        for slot in SLOTS.iter().take(SLOTS.len() - 23) {
+            table.insert(slot.address, 0x720E_D5D5);
+        }
+        let inventory = checked(&plugin, &table);
+        assert_eq!(inventory.matched, 23);
+        assert!(!inventory.identity_confirmed());
+        assert!(!inventory.is_patchable());
+    }
+
+    #[test]
+    fn the_majority_threshold_is_the_documented_one() {
+        assert_eq!(MAJORITY, 24);
+        let plugin = plugin();
+        // Exactly at the threshold: 24 exports, the rest wrapped thunks.
+        let mut table = table(&plugin);
+        for slot in SLOTS.iter().skip(MAJORITY) {
+            table.insert(slot.address, 0x720E_D5D5);
+        }
+        let inventory = checked(&plugin, &table);
+        assert_eq!(inventory.matched, MAJORITY);
+        assert!(inventory.identity_confirmed());
+        assert!(inventory.is_patchable(), "{}", inventory.report());
+    }
+
+    #[test]
+    fn an_unresolved_slot_outside_the_entries_we_replace_does_not_block() {
         let plugin = plugin();
         let mut table = table(&plugin);
         table.insert(0x006B_D910, 0x1111_1111);
-        let inventory = check(&plugin, &table);
+        let inventory = checked(&plugin, &table);
         assert!(!inventory.is_complete());
+        assert_eq!(inventory.matched, SLOTS.len() - 1);
         assert!(
             inventory.is_patchable(),
-            "only the overwritten slots gate the patch: {}",
+            "only the replaced slots gate the patch: {}",
             inventory.report()
         );
-        assert_eq!(inventory.mismatches[0].name, "drawspritemesh@12");
+        assert!(inventory.report().contains("drawspritemesh@12"));
     }
 
     #[test]
     fn a_missing_export_is_reported_as_such() {
         let mut plugin = plugin();
         plugin.remove(&SLOTS[3].export());
-        let inventory = check(&plugin, &table(&plugin));
+        let inventory = checked(&plugin, &table(&plugin));
         assert!(!inventory.is_complete());
-        let mismatch = inventory
-            .mismatches
+        let entry = inventory
+            .entries
             .iter()
-            .find(|mismatch| mismatch.address == SLOTS[3].address)
+            .find(|entry| entry.address == SLOTS[3].address)
             .expect("the slot without an export is reported");
-        assert_eq!(mismatch.expected, None);
+        assert_eq!(entry.expected, None);
         assert!(inventory.report().contains("no such export"));
     }
 
     #[test]
     fn an_empty_table_verifies_nothing_and_is_not_patchable() {
         let plugin = plugin();
-        let inventory = check(&plugin, &HashMap::new());
+        let inventory = checked(&plugin, &HashMap::new());
         assert_eq!(inventory.matched, 0);
         assert!(!inventory.is_complete());
+        assert!(!inventory.identity_confirmed());
         assert!(!inventory.is_patchable(), "an unfilled table must refuse");
         assert!(
             inventory
-                .mismatches
+                .entries
                 .iter()
-                .all(|mismatch| mismatch.found.is_none())
+                .all(|entry| entry.found.is_none() && entry.state == State::Unresolved)
         );
         assert!(inventory.report().contains("unreadable"));
     }
 
     #[test]
     fn a_plug_in_that_exports_nothing_is_refused() {
-        let inventory = check(&HashMap::new(), &HashMap::new());
+        let inventory = checked(&HashMap::new(), &HashMap::new());
         assert!(!inventory.is_complete());
+        assert!(!inventory.identity_confirmed());
         assert!(!inventory.is_patchable());
     }
 }

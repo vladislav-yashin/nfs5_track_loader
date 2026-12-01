@@ -54,6 +54,9 @@ pub enum Verdict {
         matched: usize,
         /// `true` when *every* slot matches, not only the replaced ones.
         complete: bool,
+        /// Slots that hold a pointer into another loaded module and are
+        /// forwarded through.
+        foreign: usize,
     },
     /// Nothing may be replaced, and the reason names why.
     Refused {
@@ -76,33 +79,44 @@ pub fn slot_call(slot: usize) -> [u8; 6] {
 /// resolution closure.
 ///
 /// `owner` is the module the table is expected to belong to, or `None` when no
-/// module could be named for the pointers in it. Both closures are injected so
-/// this runs in a plain test: `read` returns the dword stored in a slot,
-/// `resolve` returns the address the module exports for a slot's export name.
+/// module could be named for the pointers in it. All three closures are injected
+/// so this runs in a plain test: `read` returns the dword stored in a slot,
+/// `resolve` returns the address the owner module exports for a slot's export
+/// name, and `module_of` names the module a pointer belongs to.
+///
+/// Acceptance is a majority, not unanimity, and a slot this build replaces may
+/// hold a foreign thunk instead of the plug-in's export: a middleware on the same
+/// path legitimately wraps some entries, and the shim then forwards through the
+/// wrapper rather than around it.
 #[must_use]
 pub fn judge(
     owner: Option<&str>,
     read: impl Fn(usize) -> Option<u32>,
     resolve: impl Fn(&str) -> Option<u32>,
+    module_of: impl Fn(u32) -> Option<usize>,
 ) -> Verdict {
     let Some(owner) = owner else {
         return Verdict::Refused {
             reason: "the module that owns the dispatch table could not be identified".to_owned(),
         };
     };
-    let inventory = slots::verify(read, resolve);
-    if inventory.matched == 0 {
+    let inventory = slots::verify(read, resolve, module_of);
+    if !inventory.identity_confirmed() {
         return Verdict::Refused {
             reason: format!(
-                "no slot holds an export of '{owner}': {}",
+                "'{owner}' holds fewer than {} of the {} slots, so the table is not its own: {}",
+                slots::MAJORITY,
+                slots::SLOTS.len(),
                 inventory.report()
             ),
         };
     }
-    if !inventory.is_patchable() {
+    if let Some(refusal) = inventory.refusals().next() {
         return Verdict::Refused {
             reason: format!(
-                "'{owner}' does not reproduce the entries this build draws through: {}",
+                "'{owner}' does not own the entry this build replaces at {:#010X} ({}): {}",
+                refusal.address,
+                refusal.name,
                 inventory.report()
             ),
         };
@@ -110,6 +124,7 @@ pub fn judge(
     Verdict::Verified {
         matched: inventory.matched,
         complete: inventory.is_complete(),
+        foreign: inventory.foreign().count(),
     }
 }
 
@@ -166,6 +181,7 @@ mod gates {
     use crate::render::{capture, driver, shims, slots};
 
     use super::{FLIP_SITE, INIT_SITE, Verdict, candidates, file_name, judge, slot_call};
+    use crate::render::slots::State;
 
     /// Set once the table has been rewritten by this module.
     static ARMED: AtomicBool = AtomicBool::new(false);
@@ -297,10 +313,13 @@ mod gates {
                 unsafe { iat::module_path(base) }.unwrap_or_else(|| format!("{module:#010X}"));
             let name = file_name(&path);
             let resolve = |export: &str| unsafe { iat::export_address(module, export) };
+            let owner_of =
+                |value: u32| unsafe { iat::module_of(value as usize) }.map(|found| found as usize);
             match judge(
                 Some(&name),
                 |address| unsafe { slots::read(address) },
                 resolve,
+                owner_of,
             ) {
                 Verdict::Refused { reason } => {
                     if log::trace_enabled() {
@@ -308,8 +327,12 @@ mod gates {
                     }
                     refusal = Some(reason);
                 }
-                Verdict::Verified { matched, complete } => {
-                    unsafe { arm(base, &path, &name, matched, complete, resolve) };
+                Verdict::Verified {
+                    matched,
+                    complete,
+                    foreign,
+                } => {
+                    unsafe { arm(base, &path, &name, matched, complete, foreign, resolve) };
                     return;
                 }
             }
@@ -330,6 +353,7 @@ mod gates {
         name: &str,
         matched: usize,
         complete: bool,
+        foreign: usize,
         resolve: impl Fn(&str) -> Option<u32>,
     ) {
         let base_address = base as usize;
@@ -346,7 +370,32 @@ mod gates {
                 "device capture did not attach to '{path}'; acceleration stays in compatibility mode"
             ));
         }
-        let replaced = unsafe { shims::install(resolve) };
+        // A slot that holds somebody else's thunk is forwarded to, so the wrapper
+        // stays in the chain. Say which, once each: a session that loses the
+        // takeover to a wrapper should be readable from these lines alone.
+        let owner_of =
+            |value: u32| unsafe { iat::module_of(value as usize) }.map(|found| found as usize);
+        let inventory = slots::verify(
+            |address| unsafe { slots::read(address) },
+            &resolve,
+            owner_of,
+        );
+        for entry in inventory.foreign() {
+            let State::Foreign { module } = entry.state else {
+                continue;
+            };
+            let holder = unsafe { iat::module_path(module as *mut c_void) }
+                .unwrap_or_else(|| format!("{module:#010X}"));
+            log::info(format!(
+                "slot {} at {:#010X} holds a foreign thunk at {:#010X} ({holder}); forwarding \
+                 through it",
+                entry.name,
+                entry.address,
+                entry.found.unwrap_or(0)
+            ));
+        }
+        let in_module = |value: u32| unsafe { iat::module_of(value as usize) }.is_some();
+        let replaced = unsafe { shims::install(resolve, in_module) };
         if !replaced {
             refuse(format!(
                 "'{path}' verified but no dispatch entry could be replaced"
@@ -362,7 +411,8 @@ mod gates {
         };
         log::info(format!(
             "dispatch table rewritten for '{name}' at {base_address:#010X}: {scope} reproduces that \
-             module's exports ({matched} of {} slot(s) matched), {} entry(ies) replaced",
+             module's exports ({matched} of {} slot(s) matched, {foreign} forwarded through another \
+             module), {} entry(ies) replaced",
             slots::SLOTS.len(),
             shims::replaced()
         ));
@@ -389,12 +439,22 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    /// A synthetic plug-in whose exports sit at made-up addresses.
+    /// The plug-in the owner's session recorded, and where it was loaded.
+    const DRIVER: u32 = 0x736B_0000;
+    /// `nfs5_enhanced.asi`, which wraps five of the entries.
+    const ENHANCED: usize = 0x720E_0000;
+    /// The slot of `_THRASH_readrect@20`, which this build never replaces.
+    const READRECT: usize = 0x006B_D96C;
+    /// The slot of `_THRASH_treset@0`, which this build never replaces.
+    const TRESET: usize = 0x006B_D988;
+
+    /// A synthetic plug-in whose exports sit at made-up addresses inside the
+    /// module at `DRIVER`.
     fn plugin() -> HashMap<String, u32> {
         slots::SLOTS
             .iter()
             .enumerate()
-            .map(|(index, slot)| (slot.export(), 0x1000_0000 + index as u32 * 0x40))
+            .map(|(index, slot)| (slot.export(), DRIVER + index as u32 * 0x40))
             .collect()
     }
 
@@ -410,16 +470,57 @@ mod tests {
             .collect()
     }
 
+    /// The modules a pointer may land in.
+    fn modules() -> HashMap<u32, usize> {
+        let mut modules = HashMap::new();
+        for index in 0..slots::SLOTS.len() as u32 {
+            modules.insert(DRIVER + index * 0x40, DRIVER as usize);
+        }
+        modules
+    }
+
     fn check(
         owner: Option<&str>,
         plugin: &HashMap<String, u32>,
         table: &HashMap<usize, u32>,
+        modules: &HashMap<u32, usize>,
     ) -> Verdict {
         judge(
             owner,
             |address| table.get(&address).copied(),
             |export| plugin.get(export).copied(),
+            |value| modules.get(&value).copied(),
         )
+    }
+
+    fn checked(
+        owner: Option<&str>,
+        plugin: &HashMap<String, u32>,
+        table: &HashMap<usize, u32>,
+    ) -> Verdict {
+        check(owner, plugin, table, &modules())
+    }
+
+    /// The table the owner's session recorded: five slots hold thunks that are
+    /// not `dx11z.dll` exports.
+    fn reference_table(plugin: &HashMap<String, u32>) -> HashMap<usize, u32> {
+        let mut table = table(plugin);
+        table.insert(slots::PAGE_FLIP, 0x720E_D5D5);
+        table.insert(slots::SET_VIDEO_MODE, 0x720F_3E58);
+        table.insert(READRECT, 0x720E_A849);
+        table.insert(TRESET, 0x720F_3EB1);
+        table.insert(slots::WINDOW, 0x0057_5980);
+        table
+    }
+
+    fn reference_modules() -> HashMap<u32, usize> {
+        let mut modules = modules();
+        for value in [0x720E_D5D5, 0x720F_3E58, 0x720E_A849, 0x720F_3EB1] {
+            modules.insert(value, ENHANCED);
+        }
+        // `window@4` holds code in the game image itself.
+        modules.insert(0x0057_5980, 0x0040_0000);
+        modules
     }
 
     #[test]
@@ -448,12 +549,13 @@ mod tests {
     fn a_filled_table_arms_on_the_first_attempt() {
         let plugin = plugin();
         let table = table(&plugin);
-        let verdict = check(Some("dx11z.dll"), &plugin, &table);
+        let verdict = checked(Some("dx11z.dll"), &plugin, &table);
         assert_eq!(
             verdict,
             Verdict::Verified {
                 matched: slots::SLOTS.len(),
-                complete: true
+                complete: true,
+                foreign: 0,
             }
         );
     }
@@ -465,19 +567,70 @@ mod tests {
         let plugin = plugin();
         let table = table(&plugin);
         assert!(matches!(
-            check(Some("dx11z.dll"), &plugin, &table),
+            checked(Some("dx11z.dll"), &plugin, &table),
             Verdict::Verified { .. }
         ));
         assert!(matches!(
-            check(Some("dx11z.dll"), &plugin, &table),
+            checked(Some("dx11z.dll"), &plugin, &table),
             Verdict::Verified { .. }
         ));
     }
 
     #[test]
+    fn the_reference_configuration_arms_through_its_five_wrapped_slots() {
+        // The session that blocked M2: 31 of 36 slots hold `dx11z.dll` exports,
+        // four hold thunks in `nfs5_enhanced.asi` and one holds game-image code.
+        // Unanimity would refuse it; a majority accepts it, and every wrapped
+        // slot this build replaces is forwarded through instead.
+        let plugin = plugin();
+        let table = reference_table(&plugin);
+        let verdict = check(Some("dx11z.dll"), &plugin, &table, &reference_modules());
+        assert_eq!(
+            verdict,
+            Verdict::Verified {
+                matched: 31,
+                complete: false,
+                foreign: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn a_required_slot_pointing_into_unmapped_memory_is_refused() {
+        // A pointer in no module is not a wrapper: there is nothing to forward
+        // through, so the arm is refused and the entry is named.
+        let plugin = plugin();
+        let mut table = table(&plugin);
+        table.insert(slots::DRAW_TRIMESH, 0xDEAD_BEEF);
+        let verdict = checked(Some("dx11z.dll"), &plugin, &table);
+        let Verdict::Refused { reason } = verdict else {
+            panic!("an unmapped required slot must refuse");
+        };
+        assert!(reason.contains("drawtrimesh@12"), "{reason}");
+    }
+
+    #[test]
+    fn a_table_that_matches_nothing_is_refused_by_its_majority() {
+        let plugin = plugin();
+        // Every slot holds a pointer inside a loaded module - so nothing is
+        // suspicious locally - but none is this module's export.
+        let foreign: HashMap<usize, u32> = slots::SLOTS
+            .iter()
+            .map(|slot| (slot.address, 0x720E_D5D5))
+            .collect();
+        let mut modules = HashMap::new();
+        modules.insert(0x720E_D5D5, ENHANCED);
+        let verdict = check(Some("dx11z.dll"), &plugin, &foreign, &modules);
+        let Verdict::Refused { reason } = verdict else {
+            panic!("a foreign table must refuse");
+        };
+        assert!(reason.contains("fewer than 24 of the 36 slots"), "{reason}");
+    }
+
+    #[test]
     fn an_unidentified_owner_is_refused_by_name() {
         let plugin = plugin();
-        let verdict = check(None, &plugin, &table(&plugin));
+        let verdict = checked(None, &plugin, &table(&plugin));
         let Verdict::Refused { reason } = verdict else {
             panic!("an unknown module must refuse");
         };
@@ -485,67 +638,33 @@ mod tests {
     }
 
     #[test]
-    fn a_table_from_another_module_is_refused() {
-        let plugin = plugin();
-        // Every slot holds a plausible pointer, but none is this module's export.
-        let foreign: HashMap<usize, u32> = slots::SLOTS
-            .iter()
-            .map(|slot| (slot.address, 0x7000_0000 + slot.address as u32))
-            .collect();
-        let verdict = check(Some("dx11z.dll"), &plugin, &foreign);
-        let Verdict::Refused { reason } = verdict else {
-            panic!("a foreign table must refuse");
-        };
-        assert!(
-            reason.contains("no slot holds an export of 'dx11z.dll'"),
-            "{reason}"
-        );
-    }
-
-    #[test]
     fn an_empty_table_is_refused() {
         let plugin = plugin();
-        let verdict = check(Some("dx11z.dll"), &plugin, &HashMap::new());
+        let verdict = checked(Some("dx11z.dll"), &plugin, &HashMap::new());
         assert!(matches!(verdict, Verdict::Refused { .. }));
     }
 
     #[test]
-    fn a_wrapped_entry_that_is_ours_blocks_the_arm() {
-        // A middleware that redirects one of the entries this build replaces
-        // makes the table no longer reproduce the module's exports for that
-        // entry, and the arm is refused rather than rewriting an entry it does
-        // not own.
+    fn a_table_just_below_the_majority_is_refused() {
         let plugin = plugin();
         let mut table = table(&plugin);
-        table.insert(slots::DRAW_TRIMESH, 0x6000_0000);
-        let verdict = check(Some("dx11z.dll"), &plugin, &table);
-        let Verdict::Refused { reason } = verdict else {
-            panic!("a wrapped required entry must refuse");
-        };
-        assert!(reason.contains("drawtrimesh@12"), "{reason}");
-    }
-
-    #[test]
-    fn a_wrapped_entry_outside_this_build_does_not_block_the_arm() {
-        // `_THRASH_readrect@20` is not an entry this build replaces; a middleware
-        // wrapping it must not stop the takeover.
-        let plugin = plugin();
-        let mut table = table(&plugin);
-        table.insert(0x006B_D96C, 0x6000_0000);
-        let verdict = check(Some("dx11z.dll"), &plugin, &table);
-        assert_eq!(
-            verdict,
-            Verdict::Verified {
-                matched: slots::SLOTS.len() - 1,
-                complete: false
-            }
+        // 23 exports, the remaining 13 wrapped: one short of the threshold.
+        for slot in slots::SLOTS.iter().skip(slots::MAJORITY - 1) {
+            table.insert(slot.address, 0x720E_D5D5);
+        }
+        let mut modules = modules();
+        modules.insert(0x720E_D5D5, ENHANCED);
+        let verdict = check(Some("dx11z.dll"), &plugin, &table, &modules);
+        assert!(
+            matches!(verdict, Verdict::Refused { .. }),
+            "23 of 36 is not the plug-in's table"
         );
     }
 
     #[test]
     fn candidates_name_each_module_once_in_slot_order() {
-        let driver = 0x736B_0000_usize;
-        let middleware = 0x1000_0000_usize;
+        let driver = DRIVER as usize;
+        let middleware = ENHANCED;
         let mut values: HashMap<usize, u32> = HashMap::new();
         for slot in slots::SLOTS {
             values.insert(slot.address, driver as u32);
