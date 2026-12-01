@@ -635,8 +635,9 @@ unsafe fn flush_trace_if_due(calls: Option<u64>) {
         if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
             trace.finish_session();
         }
-        // The session that just ended owns the misses it produced.
+        // The session that just ended owns the misses and the handles it produced.
         reset_misses();
+        reset_handles();
     }
     let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
     let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
@@ -1069,6 +1070,15 @@ fn record_handle(handle: u32) {
     HANDLE_RING[index].store(handle, Ordering::Relaxed);
 }
 
+/// Forgets the handles of the session that just ended, so the next second reports
+/// the pages this session allocated rather than the ones a previous race did.
+fn reset_handles() {
+    for handle in &HANDLE_RING {
+        handle.store(0, Ordering::Relaxed);
+    }
+    HANDLE_RING_NEXT.store(0, Ordering::Relaxed);
+}
+
 /// The handles `talloc@20` returned most recently, oldest first.
 fn handle_report() -> String {
     let mut oldest = HANDLE_RING_NEXT.load(Ordering::Relaxed) % HANDLE_SLOTS;
@@ -1245,7 +1255,10 @@ unsafe fn try_absorb(
         return false;
     };
     let texture = CURRENT_TEXTURE.load(Ordering::SeqCst);
-    if !choice.absorbs(Some(texture)) {
+    // Nothing bound is not a page: `0` is an unbind, and passing it on would let an
+    // early unbind settle an automatic selection on a handle no page can have,
+    // switching the takeover off for the rest of the session.
+    if !choice.absorbs((texture != 0).then_some(texture)) {
         return false;
     }
     if !PAGE_REPORTED.swap(true, Ordering::SeqCst)
@@ -1725,9 +1738,10 @@ unsafe fn report_stats() {
     }
     STATS_LOGGED_AT.store(now, Ordering::SeqCst);
     // A gap in the draw traffic is the menu between two races: what the previous
-    // session missed says nothing about this one.
+    // session missed, and the handles it allocated, say nothing about this one.
     if now.saturating_sub(DRAWS_AT.load(Ordering::SeqCst)) >= TRACE_SESSION_GAP.as_millis() as u64 {
         reset_misses();
+        reset_handles();
     }
     if !log::trace_enabled() {
         return;
@@ -2127,6 +2141,51 @@ mod tests {
         let forwarded = FORWARDED.lock().expect("not poisoned").clone();
         assert_eq!(forwarded.draw.len(), 1);
         assert_eq!(forwarded.draw[0].0, 1);
+    }
+
+    #[test]
+    fn an_unbound_texture_does_not_settle_the_page_choice() {
+        // The sequence the review named: an unbind, then the first attributed
+        // submission. Passing `0` through as a page would settle the automatic
+        // selection on a handle no page has and switch the takeover off for the
+        // whole session.
+        let _serial = serial();
+        install_recorders();
+        reset();
+        select_page(calls::Selection::FirstSeen);
+        CURRENT_TEXTURE.store(0, Ordering::SeqCst);
+        let vertices = [0_u8; 120];
+        RETURN_ADDRESS.store(0x0054_22FB, Ordering::SeqCst);
+        CALLER_FRAME.store(0, Ordering::SeqCst);
+        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
+        assert_eq!(
+            chosen_page(),
+            None,
+            "nothing bound is not a page: the choice is still open"
+        );
+        assert_eq!(
+            FORWARDED.lock().expect("not poisoned").draw.len(),
+            1,
+            "and the submission went to the plug-in as before"
+        );
+    }
+
+    #[test]
+    fn a_bound_texture_still_settles_the_page_choice() {
+        let _serial = serial();
+        install_recorders();
+        reset();
+        select_page(calls::Selection::FirstSeen);
+        CURRENT_TEXTURE.store(0x0034_2000, Ordering::SeqCst);
+        let vertices = [0_u8; 120];
+        RETURN_ADDRESS.store(0x0054_22FB, Ordering::SeqCst);
+        CALLER_FRAME.store(0, Ordering::SeqCst);
+        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
+        assert_eq!(
+            chosen_page(),
+            Some(0x0034_2000),
+            "the first attributed submission of a bound page settles it"
+        );
     }
 
     #[test]
