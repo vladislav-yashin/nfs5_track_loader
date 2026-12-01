@@ -10,9 +10,64 @@ const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
 const IMAGE_ORDINAL_FLAG32: u32 = 0x8000_0000;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
+/// `MEMORY_BASIC_INFORMATION`, as `VirtualQuery` fills it.
+#[repr(C)]
+struct MemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    memory_type: u32,
+}
+
+/// `MEM_COMMIT`.
+const MEM_COMMIT: u32 = 0x1000;
+/// `PAGE_NOACCESS`.
+const PAGE_NOACCESS: u32 = 0x01;
+/// `PAGE_GUARD`.
+const PAGE_GUARD: u32 = 0x100;
+
 unsafe extern "system" {
     fn VirtualProtect(address: *mut c_void, size: usize, new_protect: u32, old: *mut u32) -> i32;
-    fn VirtualQuery(address: *const c_void, buffer: *mut c_void, length: usize) -> usize;
+    fn VirtualQuery(
+        address: *const c_void,
+        buffer: *mut MemoryBasicInformation,
+        length: usize,
+    ) -> usize;
+}
+
+/// `true` when `length` bytes at `address` are committed and readable.
+///
+/// Used before reading a buffer the engine only names by an argument, where a
+/// wrong guess would not corrupt a picture but take the game down.
+#[must_use]
+pub fn is_readable(address: usize, length: usize) -> bool {
+    let mut information = MemoryBasicInformation {
+        base_address: core::ptr::null_mut(),
+        allocation_base: core::ptr::null_mut(),
+        allocation_protect: 0,
+        region_size: 0,
+        state: 0,
+        protect: 0,
+        memory_type: 0,
+    };
+    let asked = unsafe {
+        VirtualQuery(
+            address as *const c_void,
+            &mut information,
+            core::mem::size_of::<MemoryBasicInformation>(),
+        )
+    };
+    if asked == 0 || information.state != MEM_COMMIT {
+        return false;
+    }
+    if information.protect & (PAGE_NOACCESS | PAGE_GUARD) != 0 {
+        return false;
+    }
+    let end = information.base_address as usize + information.region_size;
+    end >= address.saturating_add(length)
 }
 
 /// One import thunk that was replaced.
@@ -172,19 +227,5 @@ impl Pe {
     #[allow(dead_code)]
     fn base(&self) -> usize {
         self.base
-    }
-}
-
-// `VirtualQuery` is unused today but keeps the module honest about needing it for
-// a future region-wide guard; remove together with this note.
-#[allow(dead_code)]
-fn _assert_virtual_query(address: usize) -> bool {
-    let mut buffer = [0_u8; 48];
-    unsafe {
-        VirtualQuery(
-            address as *const c_void,
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-        ) != 0
     }
 }

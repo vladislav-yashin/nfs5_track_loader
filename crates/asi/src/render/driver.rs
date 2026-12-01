@@ -152,6 +152,20 @@ unsafe fn observe(module: *mut c_void) {
     if previous == module as usize {
         return;
     }
+    if previous != 0 {
+        // The engine loaded the plug-in again, so the table will be refilled and
+        // the device it handed us belongs to the previous load. Everything built
+        // on it is dropped, and the next resolve verifies the new table from
+        // scratch: the file layer and the label hooks stay installed, only the
+        // renderer state is rebuilt.
+        log::info("renderer plug-in loaded again: re-verifying its dispatch table");
+        RESOLVED_MASK.store(0, Ordering::SeqCst);
+        for slot in &RESOLVED {
+            slot.store(0, Ordering::SeqCst);
+        }
+        FINISHED.store(false, Ordering::SeqCst);
+        unsafe { shims::reset() };
+    }
     log::info(format!(
         "renderer plug-in observed at {module:p}; hooking its device creation"
     ));

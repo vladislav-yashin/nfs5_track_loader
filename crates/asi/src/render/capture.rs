@@ -20,6 +20,9 @@ use crate::render::d3d11::{self, Com};
 
 const HOOKED: usize = 1;
 
+/// The module whose import table was hooked, so a second load is hooked again.
+static HOOKED_MODULE: AtomicUsize = AtomicUsize::new(0);
+
 /// Whether the plug-in's import has been replaced.
 static ATTACHED: AtomicUsize = AtomicUsize::new(0);
 /// The function the plug-in imported before the hook.
@@ -58,7 +61,11 @@ pub unsafe fn attach(module: *mut c_void) -> bool {
     if module.is_null() {
         return false;
     }
-    if ATTACHED.load(Ordering::SeqCst) == HOOKED {
+    // A second plug-in load is a different module with its own import table, so
+    // the hook is applied again rather than assumed to be in place.
+    if ATTACHED.load(Ordering::SeqCst) == HOOKED
+        && HOOKED_MODULE.load(Ordering::SeqCst) == module as usize
+    {
         return true;
     }
     match unsafe {
@@ -72,6 +79,7 @@ pub unsafe fn attach(module: *mut c_void) -> bool {
         Ok(slot) => {
             ORIGINAL.store(slot.original(), Ordering::SeqCst);
             ATTACHED.store(HOOKED, Ordering::SeqCst);
+            HOOKED_MODULE.store(module as usize, Ordering::SeqCst);
             log::info("device capture: the plug-in's D3D11CreateDeviceAndSwapChain is hooked");
             true
         }
@@ -180,13 +188,6 @@ pub fn captured() -> Option<(Com, Com)> {
     Some((Com(device as *mut c_void), Com(context as *mut c_void)))
 }
 
-/// The captured swap chain, when capture succeeded.
-#[must_use]
-pub fn swap_chain() -> Option<Com> {
-    let chain = SWAP_CHAIN.load(Ordering::SeqCst);
-    (chain != 0).then_some(Com(chain as *mut c_void))
-}
-
 /// The feature level of the captured device.
 #[must_use]
 pub fn feature_level() -> u32 {
@@ -197,21 +198,6 @@ pub fn feature_level() -> u32 {
 #[must_use]
 pub fn target_format() -> u32 {
     TARGET_FORMAT.load(Ordering::SeqCst)
-}
-
-/// The size of the captured swap chain's buffer, which is the logical frame the
-/// accelerated path maps into when the configuration says `auto`.
-#[must_use]
-pub fn target_size() -> Option<(u32, u32)> {
-    let chain = swap_chain()?;
-    let mut buffer = Com::NULL;
-    let result = unsafe { chain.swap_chain_buffer(0, &d3d11::IID_ID3D11_TEXTURE2D, &mut buffer) };
-    if result != d3d11::S_OK || buffer.is_null() {
-        return None;
-    }
-    let desc = unsafe { buffer.texture_desc() };
-    unsafe { buffer.release() };
-    (desc.width > 0 && desc.height > 0).then_some((desc.width, desc.height))
 }
 
 /// `true` when a device, context and swap chain were all captured.

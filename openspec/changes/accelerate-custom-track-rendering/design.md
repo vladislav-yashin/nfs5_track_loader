@@ -133,3 +133,77 @@ and M3. Until then the takeover recognises its page, logs which handle it settle
 geometry, so the session renders exactly as it does without acceleration and no pixel can be
 corrupted. This is the reason the in-game half of task 2.4 stays open rather than being claimed: the
 note under the task records what the owner must observe and what has to land before it can be seen.
+
+### The logical frame comes from the engine, never from the render target
+
+Screen-space vertices are expressed in the frame the engine believes it owns, and the plug-in
+stretches that frame over the render target through the viewport. A recorded session runs
+`setvideomode(640, 480, ...)` under a 2560x1440 swap chain, so a vertex mapped by the back buffer's
+width would land in the top-left eighth of the picture. `render::frame` therefore takes the frame size
+from `setvideomode@12` alone and refuses to draw while it is unknown: an unknown frame is a broken
+interception, not a size to guess.
+
+`clip@16` is recorded but never used to size the frame. The mirror stand clips at `[918, 0..1638, 252]`
+inside a 2560-wide target while the logical frame is 640 wide, so the clip rectangle is a *pass key* -
+it is what tells the world pass and the mirror pass apart - and nothing else. `window@4` names the
+window for the log and for change detection.
+
+### Pages are captured from the engine's own uploads, classified by their alpha
+
+`talloc@20` and `tupdate@12` are shimmed. The allocation records handle, size and format (format
+`0x7d`, argb8888); the upload copies the pixels into the page table and, on a page's first upload,
+classifies it from an alpha histogram: every alpha in `{0, 255}` is a cut-out, any fractional alpha is
+blended. Our own `ID3D11Texture2D` and view are built lazily from those pixels (`B8G8R8A8_UNORM`, which
+is the little-endian form of the engine's argb8888), keyed by the engine's handle, and dropped when the
+page is updated, freed or the device is replaced. The classification - not a container flag - decides
+the blend and depth state, so a retail page and a custom page with the same pixels draw the same way.
+
+**Open, and recorded as such:** the argument order of `tupdate@12` is unverified, because the
+disassembly corpus referenced in the evidence (`DIS/`) is not present in the local checkout. Reading
+the wrong argument would not corrupt a picture, it would take the game down, so the pixel buffer is
+chosen by asking `VirtualQuery` which of the two candidate arguments is a committed, readable range of
+the page's size; a value below `0x10000` is never treated as a pointer. The choice is logged once, and a
+session that settles the question changes one function.
+
+### Batching, and the one ordering rule that is not optional
+
+Submissions become buckets keyed by `(page, blend class, clip rect)`. A cut-out bucket is order-free
+under the depth test, so a submission may join any open bucket of its key; a blended bucket may only
+join the most recent one, and closes for good as soon as a different key follows it. A bucket closes on
+index capacity, and everything is flushed at `pageflip@0`, at `clearwindow@0` and before any submission
+is forwarded to the plug-in - the last one is what keeps our geometry in submission order relative to
+the driver's own draws.
+
+Cut-out buckets are drawn **before** blended ones, and each class keeps its own submission order. This
+is not a tuning choice: a blended page writes no depth, so a blended layer drawn before the opaque
+surface behind it would be replaced rather than composited onto, because the depth buffer would still
+hold its clear value and the opaque triangle would pass the test. Opaque geometry being order-free
+among itself is exactly what makes taking it first safe. The headless multi-bucket test pins the rule
+by comparing against a CPU reference that also draws cut-out first.
+
+The buckets draw through one state capture per flush, not one per bucket: that is the point of
+batching, and it keeps our interruption of the driver short. Because batching is where the takeover
+became load-bearing rather than demonstrative, this section is also the place that records the two
+preconditions from the M1 review that are now met - the logical-frame mapping above, and the
+re-verification below.
+
+### A second plug-in load rebuilds what the first one built
+
+`THRASH_opendll` can run again, and a video-mode change replaces the device the objects were built on.
+Neither may leave a pipeline pointing at a dead device, so a second load clears the resolved-slot mask,
+re-verifies the table against the new module's exports and re-installs the shims, while a video-mode
+change marks the device objects stale so the next draw releases and rebuilds them. The old pipeline,
+its buffers and every page texture go first, in that order, and the batcher is emptied so no geometry
+built against the old device is drawn with the new one. The file layer, catalogue injection and label
+hooks keep their once-per-process behaviour: they belong to the loader, not to the renderer.
+
+### The material trace writes on a boundary the player reaches
+
+The first implementation only wrote its summary when the call counter hit an exact multiple of 4096
+calls and never on the way out, so a normal play-and-quit session produced no file at all while the log
+claimed the trace was on. It now writes one section per race session - a session ends when the traffic
+goes idle, which is the menu between two races - and flushes on a one-second timer as well as on every
+page flip, so the file is current while the race runs. The game directory is tried first and the
+temporary directory second, and a write that fails both is reported once and costs nothing else. The
+analyser reads either two sections of one file or two files, which is what the owner's single session
+with a retail lap and a custom lap produces.
