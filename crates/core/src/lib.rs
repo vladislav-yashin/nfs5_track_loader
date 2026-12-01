@@ -19,8 +19,8 @@ mod package;
 mod stock;
 
 pub use catalogue::{
-    LABEL_SPAN, LabelIds, SELECTOR_OFFSET, encode_record, next_free_number, next_free_title,
-    plan_labels,
+    FIRST_PACKAGE_TITLE, LABEL_SPAN, LabelIds, SELECTOR_OFFSET, encode_record, next_free_number,
+    next_free_title, plan_labels,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use discover::{Discovery, DiscoveryOptions, RejectedPackage, discover};

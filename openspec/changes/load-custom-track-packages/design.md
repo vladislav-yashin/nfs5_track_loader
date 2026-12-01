@@ -114,6 +114,32 @@ hand-built block would corrupt the heap at shutdown. Rebuilding the loaded strin
 also rejected: every pack keeps seven language blocks with relative offsets, and a partially extended
 table would return an out-of-range slot for any language it was not extended for.
 
+Both entry points are `cdecl` with one dword id and a `char *` result, so the stubs answer with a bare
+`ret` and let the caller pop the argument. The recorded listing shows `c3 RET` as the only return in
+each function (`0x004E06E3`, `0x004E0745`, `0x00508CBE`, `0x00508CCD`) and `ADD ESP,0x4` after each
+call site (`0x004B877C`, `0x00508F4A`); the `__stdcall` note in the same corpus is the analysis
+tool's default inference.
+
+### Label ids stay above the front-end string tables
+
+`0x004E06D0` answers every front-end string, not only track names: the part, car, tournament and
+career strings of the clean installation are answered from the same id space, and the part name ids
+alone span 5062-5192. A label id taken from that space would rename a menu entry, so the loader does
+not allocate one.
+
+The clean installation's `FEData/Locale/festrings.loc` (608 224 bytes) is a `LOCH`/`LOCI` table with
+2 847 index entries whose highest id is **24 215**; the editor's verified registration wrote the
+catalogue title 24 257. Labels are therefore allocated from `FIRST_PACKAGE_TITLE = 24 257` upward,
+raised to `next_free_title` of the loaded catalogue when a record already owns an id there, in
+41-id blocks (`title` and `title + 0x28`). A package that no longer fits below `u16::MAX - 0x28` is
+reported and not registered rather than reusing an id, and the startup log names the base id and the
+number of packages that received one.
+
+Evidence: `.local/references/upstream/nfs5_enhanced/GameplayFixes/FEData/Locale/festrings.loc`
+(`LOCI` id census) and the editor's staged record, both recorded in
+`.local/references/spike-track-catalogue/export-findings.md`; the part ids come from the public
+Enhanced subsystem table for the parts shop.
+
 ### Front-end list injection anchors
 
 `FUN_004fb750` re-creates the three pointer vectors (`0x00691D00`, `0x00691D04`, `0x00691D08`), scans

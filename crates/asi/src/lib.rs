@@ -24,6 +24,8 @@ mod patch;
 #[cfg(target_arch = "x86")]
 mod strings;
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+mod trampoline;
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 mod vfs;
 
 use std::ffi::CString;
@@ -31,8 +33,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use nfs5_custom_tracks_core::{
-    CUSTOM_TRACKS_DIR, DiscoveryOptions, Package, StockCatalogue, StockCatalogue as Catalogue,
-    discover, encode_record, locate_catalogue, next_free_number, next_free_title, plan_labels,
+    CUSTOM_TRACKS_DIR, DiscoveryOptions, FIRST_PACKAGE_TITLE, Package, StockCatalogue,
+    StockCatalogue as Catalogue, discover, encode_record, locate_catalogue, next_free_number,
+    next_free_title, plan_labels,
 };
 
 static INIT: Once = Once::new();
@@ -180,7 +183,7 @@ fn install_game_layer(
         Err(error) => log::error(format!("catalogue injection is unavailable: {error}")),
     }
 
-    let named = unsafe { strings::install(module, &injection.labels) };
+    let named = unsafe { strings::install(module, injection.labels) };
     log::info(format!(
         "front-end names registered: circuit list={}, selector={}",
         named.global, named.pack
@@ -221,8 +224,11 @@ fn build_records(stock: Option<&StockCatalogue>, packages: &[Package]) -> Inject
         return Injection::default();
     }
     let (mut number, first_title) = match stock {
-        Some(catalogue) => (next_free_number(catalogue), next_free_title(catalogue)),
-        None => (1, 1_000),
+        Some(catalogue) => (
+            next_free_number(catalogue),
+            next_free_title(catalogue).max(FIRST_PACKAGE_TITLE),
+        ),
+        None => (1, FIRST_PACKAGE_TITLE),
     };
 
     // A circuit is named through its title id and through the selector id
@@ -230,41 +236,47 @@ fn build_records(stock: Option<&StockCatalogue>, packages: &[Package]) -> Inject
     // packages are never adjacent: one package's title must not become another
     // package's selector.
     let plan = plan_labels(first_title, packages.len());
-    if plan.len() < packages.len() {
-        log::error(format!(
-            "only {} of {} packages fit in the front-end string id space",
-            plan.len(),
-            packages.len()
-        ));
-    }
+    log::info(format!(
+        "front-end label ids from {first_title}: {} of {} package(s) assigned",
+        plan.len(),
+        packages.len()
+    ));
 
     let mut injection = Injection::default();
-    for (index, package) in packages.iter().enumerate() {
-        let labels = plan.get(index).copied();
-        // A package without free ids keeps title 0, which the engine resolves to
-        // its own empty string: it is never shown under another circuit's name.
-        let title = labels.map_or(0, |labels| labels.title);
-        injection
-            .records
-            .push(encode_record(number, title, package.id(), package.name()));
-        log::info(format!(
-            "record plan: {} -> id {number}, title {title}",
-            package.id()
+    for (package, labels) in packages.iter().zip(&plan) {
+        injection.records.push(encode_record(
+            number,
+            labels.title,
+            package.id(),
+            package.name(),
         ));
-        if let Some(labels) = labels {
-            match CString::new(package.name()) {
-                Ok(name) => injection.labels.push(LabelRegistration {
-                    title: labels.title,
-                    selector: labels.selector,
-                    name,
-                }),
-                Err(_) => log::error(format!(
-                    "package {}: the display name cannot be stored as a C string",
-                    package.id()
-                )),
-            }
+        log::info(format!(
+            "record plan: {} -> id {number}, title {}, selector {}",
+            package.id(),
+            labels.title,
+            labels.selector
+        ));
+        match CString::new(package.name()) {
+            Ok(name) => injection.labels.push(LabelRegistration {
+                title: labels.title,
+                selector: labels.selector,
+                name,
+            }),
+            Err(_) => log::error(format!(
+                "package {}: the display name cannot be stored as a C string",
+                package.id()
+            )),
         }
         number = number.saturating_add(1);
+    }
+
+    // A circuit with no label ids would be listed under the engine's fallback
+    // text, so it is reported instead of being registered without a name.
+    for package in &packages[plan.len()..] {
+        log::error(format!(
+            "package {}: no free front-end string id left; the circuit is not registered",
+            package.id()
+        ));
     }
     injection
 }

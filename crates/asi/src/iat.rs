@@ -9,9 +9,6 @@ use core::ffi::c_void;
 const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
 const IMAGE_ORDINAL_FLAG32: u32 = 0x8000_0000;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-const MEM_COMMIT: u32 = 0x1000;
-const PAGE_GUARD: u32 = 0x100;
-const PAGE_NOACCESS: u32 = 0x01;
 
 unsafe extern "system" {
     fn VirtualProtect(address: *mut c_void, size: usize, new_protect: u32, old: *mut u32) -> i32;
@@ -178,41 +175,16 @@ impl Pe {
     }
 }
 
-/// `MEMORY_BASIC_INFORMATION` for a 32-bit process.
-#[repr(C)]
-struct MemoryBasicInformation {
-    base_address: *mut c_void,
-    allocation_base: *mut c_void,
-    allocation_protect: u32,
-    partition_id: u16,
-    region_size: usize,
-    state: u32,
-    protect: u32,
-    kind: u32,
-}
-
-/// `true` when `size` bytes at `address` can be read in this process.
-///
-/// The loader also runs outside the game, where an anchor can fall into a page
-/// that is not mapped at all; probing an anchor must report that instead of
-/// faulting.
-pub fn is_readable(address: usize, size: usize) -> bool {
-    let mut information: MemoryBasicInformation = unsafe { core::mem::zeroed() };
-    let written = unsafe {
+// `VirtualQuery` is unused today but keeps the module honest about needing it for
+// a future region-wide guard; remove together with this note.
+#[allow(dead_code)]
+fn _assert_virtual_query(address: usize) -> bool {
+    let mut buffer = [0_u8; 48];
+    unsafe {
         VirtualQuery(
             address as *const c_void,
-            core::ptr::addr_of_mut!(information).cast(),
-            core::mem::size_of::<MemoryBasicInformation>(),
-        )
-    };
-    if written == 0 {
-        return false;
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        ) != 0
     }
-    if information.state != MEM_COMMIT || information.protect & (PAGE_GUARD | PAGE_NOACCESS) != 0 {
-        return false;
-    }
-    let base = information.base_address as usize;
-    base.checked_add(information.region_size)
-        .and_then(|end| address.checked_add(size).map(|last| last <= end))
-        .unwrap_or(false)
 }

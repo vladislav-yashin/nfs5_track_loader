@@ -11,7 +11,7 @@
 
 use core::ffi::c_void;
 
-use crate::iat;
+use crate::trampoline::{displacement, verify_prologue};
 
 const OPCODE_CALL_REL32: u8 = 0xE8;
 const OPCODE_JMP_REL32: u8 = 0xE9;
@@ -19,6 +19,34 @@ const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
 unsafe extern "system" {
     fn VirtualProtect(address: *mut c_void, size: usize, new_protect: u32, old: *mut u32) -> i32;
+    fn ReadProcessMemory(
+        process: *mut c_void,
+        address: *const c_void,
+        buffer: *mut c_void,
+        size: usize,
+        read: *mut usize,
+    ) -> i32;
+    fn GetCurrentProcess() -> *mut c_void;
+}
+
+/// Copies the bytes at a game address into `buffer` without faulting.
+///
+/// The loader also runs outside the game, where an anchor can fall into a page
+/// that is not mapped at all; probing an anchor must report that instead of
+/// faulting. `ReadProcessMemory` is used rather than a raw slice so the probe
+/// needs no assumption about the layout of `MEMORY_BASIC_INFORMATION`.
+fn read_bytes(address: usize, buffer: &mut [u8]) -> bool {
+    let mut read = 0_usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            address as *const c_void,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut read,
+        )
+    };
+    ok != 0 && read == buffer.len()
 }
 
 /// A redirected call site.
@@ -37,7 +65,10 @@ pub struct CallSite {
 ///
 /// `site` must point into executable memory of the running game image.
 pub unsafe fn redirect(site: usize, expected: usize, target: usize) -> Result<CallSite, String> {
-    let current = unsafe { core::slice::from_raw_parts(site as *const u8, 5) };
+    let mut current = [0_u8; 5];
+    if !read_bytes(site, &mut current) {
+        return Err(format!("site {site:#010X} is not readable"));
+    }
     if current[0] != OPCODE_CALL_REL32 {
         return Err(format!(
             "site {site:#010X} starts with {:#04X}, not a relative call",
@@ -52,9 +83,7 @@ pub unsafe fn redirect(site: usize, expected: usize, target: usize) -> Result<Ca
         ));
     }
 
-    let distance = target as i64 - (site as i64 + 5);
-    let relative = i32::try_from(distance)
-        .map_err(|_| format!("target {target:#010X} is out of reach from {site:#010X}"))?;
+    let relative = displacement(site, target)?;
 
     let mut old = 0_u32;
     let ok = unsafe { VirtualProtect(site as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old) };
@@ -62,8 +91,11 @@ pub unsafe fn redirect(site: usize, expected: usize, target: usize) -> Result<Ca
         return Err(format!("site {site:#010X} is not writable"));
     }
     let patched = unsafe { core::slice::from_raw_parts_mut(site as *mut u8, 5) };
-    patched[0] = OPCODE_CALL_REL32;
+    // The displacement is stored first and the opcode last: until the opcode
+    // lands, the bytes are still the original call, so a thread that runs the
+    // site in between never decodes a mismatched instruction.
     patched[1..5].copy_from_slice(&relative.to_le_bytes());
+    patched[0] = OPCODE_CALL_REL32;
     let mut ignored = 0_u32;
     unsafe { VirtualProtect(site as *mut c_void, 5, old, &mut ignored) };
 
@@ -87,19 +119,13 @@ pub unsafe fn redirect_entry(
     expected: &[u8; 5],
     target: usize,
 ) -> Result<(), String> {
-    if !iat::is_readable(address, 5) {
+    let mut current = [0_u8; 5];
+    if !read_bytes(address, &mut current) {
         return Err(format!("entry {address:#010X} is not readable"));
     }
-    let current = unsafe { core::slice::from_raw_parts(address as *const u8, 5) };
-    if current != expected.as_slice() {
-        return Err(format!(
-            "entry {address:#010X} starts with {current:02X?}, expected {expected:02X?}"
-        ));
-    }
+    verify_prologue(address, &current, expected)?;
 
-    let distance = target as i64 - (address as i64 + 5);
-    let relative = i32::try_from(distance)
-        .map_err(|_| format!("target {target:#010X} is out of reach from {address:#010X}"))?;
+    let relative = displacement(address, target)?;
 
     let mut old = 0_u32;
     let ok = unsafe { VirtualProtect(address as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old) };
@@ -107,8 +133,10 @@ pub unsafe fn redirect_entry(
         return Err(format!("entry {address:#010X} is not writable"));
     }
     let patched = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, 5) };
-    patched[0] = OPCODE_JMP_REL32;
+    // Displacement first, opcode last, so the five displaced bytes stay a valid
+    // instruction until the jump is complete.
     patched[1..5].copy_from_slice(&relative.to_le_bytes());
+    patched[0] = OPCODE_JMP_REL32;
     let mut ignored = 0_u32;
     unsafe { VirtualProtect(address as *mut c_void, 5, old, &mut ignored) };
 

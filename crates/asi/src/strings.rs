@@ -12,13 +12,15 @@
 //!   and is called from `0x00508F4A`.
 //!
 //! Both take one dword id, return a `char *` in EAX and let the caller pop the
-//! argument. Each is redirected with a five-byte jump over its prologue to a stub
-//! that answers the reserved ids with loader-owned strings and otherwise re-runs
-//! the displaced instructions before resuming the original body. No locale file
-//! and no engine string is touched, and an id the loader does not know returns
-//! exactly what the engine returned before.
+//! argument (cdecl; see the calling-convention note below). Each is redirected
+//! with a five-byte jump over its prologue to a stub that answers the reserved
+//! ids with loader-owned strings and otherwise re-runs the displaced
+//! instructions before resuming the original body. No locale file and no engine
+//! string is touched, and an id the loader does not know returns exactly what the
+//! engine returned before.
 
 use core::ffi::c_void;
+use std::ffi::CString;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -43,10 +45,38 @@ const PROLOGUE_GLOBAL: [u8; 5] = [0x53, 0x8B, 0x5C, 0x24, 0x08];
 /// Verified prologue of [`link::LOOKUP_PACK`]: `mov eax, [0x00699D58]`.
 const PROLOGUE_PACK: [u8; 5] = [0xA1, 0x58, 0x9D, 0x69, 0x00];
 
+// Calling convention, both entry points: cdecl with one dword id, `char *` in
+// EAX, and the caller pops the argument, so the stubs answer with a bare `ret`.
+// Evidence from the recorded disassembly listing of the verified build
+// (`.local/references/upstream/prsche-disasm/research/v2/binaries/
+// Porsche.exe-ddd748fdbe6d/disassembly.asm`):
+//
+// * `0x004E06D0` returns through `c3 RET` at `0x004E06E3` and `0x004E0745` (no
+//   `ret imm16`), and its caller at `0x004B877C` follows the call with
+//   `83C404 ADD ESP,0x4`.
+// * `0x00508CB0` returns through `c3 RET` at `0x00508CBE` and `0x00508CCD`, and
+//   its caller at `0x00508F4A` follows the call with `83C404 ADD ESP,0x4`.
+// * NFS5 Enhanced binds the same entry point as
+//   `const char *(__cdecl *)(int)` (`parts_catalog.cpp`, `localize`).
+//
+// The exported `prototypes.h` note of the same corpus says `__stdcall`; that is
+// Ghidra's default inference and the bytes above contradict it.
+
 static BASE: AtomicUsize = AtomicUsize::new(0);
-static ENTRIES: OnceLock<Vec<(u32, usize)>> = OnceLock::new();
 static RESUME_GLOBAL: AtomicUsize = AtomicUsize::new(0);
 static RESUME_PACK: AtomicUsize = AtomicUsize::new(0);
+
+/// The registered label ids and the strings they resolve to.
+///
+/// The strings are owned here for the process lifetime, so a pointer the engine
+/// received from the lookup stays valid for as long as it may keep it.
+#[derive(Default)]
+struct Registry {
+    names: Vec<CString>,
+    entries: Vec<(u32, usize)>,
+}
+
+static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
 /// Installed redirects, kept for the startup log.
 #[derive(Debug, Default)]
@@ -118,10 +148,10 @@ unsafe extern "C" {
 /// Runs on the game's own thread and only reads a process-lifetime table, so it
 /// cannot block, allocate or unwind.
 extern "C" fn resolve(id: u32) -> *const u8 {
-    let Some(entries) = ENTRIES.get() else {
+    let Some(registry) = REGISTRY.get() else {
         return core::ptr::null();
     };
-    for (entry_id, pointer) in entries {
+    for (entry_id, pointer) in &registry.entries {
         if *entry_id == id {
             return *pointer as *const u8;
         }
@@ -143,27 +173,32 @@ extern "C" fn festrings_pack() -> *const u8 {
 /// # Safety
 ///
 /// Must run once, in the game process, after the module base is known.
-pub unsafe fn install(module: *mut c_void, labels: &[LabelRegistration]) -> Installed {
+pub unsafe fn install(module: *mut c_void, labels: Vec<LabelRegistration>) -> Installed {
     let mut installed = Installed::default();
     if labels.is_empty() {
         log::info("no package display names to register");
         return installed;
     }
 
-    // The strings belong to the registry and live for the process lifetime, so a
-    // caller may keep the pointer the lookup returned.
-    let mut entries: Vec<(u32, usize)> = Vec::with_capacity(labels.len() * 2);
+    // The registry owns the strings and lives for the process lifetime, so the
+    // pointers it hands out stay valid for as long as the engine may keep them.
+    let mut registry = Registry::default();
     for label in labels {
-        let name = label.name.as_ptr() as usize;
         for id in [label.title, label.selector] {
             log::info(format!(
                 "front-end label {id} -> '{}'",
                 label.name.to_string_lossy()
             ));
-            entries.push((u32::from(id), name));
+            registry
+                .entries
+                .push((u32::from(id), label.name.as_ptr() as usize));
         }
+        registry.names.push(label.name);
     }
-    let _ = ENTRIES.set(entries);
+    if REGISTRY.set(registry).is_err() {
+        log::error("the front-end label registry is already installed; no id was added");
+        return installed;
+    }
 
     BASE.store(module as usize, Ordering::SeqCst);
     RESUME_GLOBAL.store(at(link::RESUME_GLOBAL), Ordering::SeqCst);

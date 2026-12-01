@@ -94,11 +94,23 @@ pub struct LabelIds {
 /// between them.
 pub const LABEL_SPAN: u16 = SELECTOR_OFFSET + 1;
 
+/// Lowest front-end id a package label may use.
+///
+/// The by-id lookup answers every front-end string from the loaded packs, so a
+/// package label must stay clear of the ids those packs already answer, not only
+/// of the catalogue's track titles. The clean installation's `festrings.loc`
+/// (608 224 bytes) indexes ids up to 24 215 and carries the part, car, tournament
+/// and career strings; 24 257 is the lowest id above that table and the id the
+/// editor's verified registration wrote.
+pub const FIRST_PACKAGE_TITLE: u16 = 24_257;
+
 /// Plans the label ids of `count` packages starting at `first_title`.
 ///
 /// Every package owns a [`LABEL_SPAN`]-wide block so that no package's title can
 /// become another package's selector. Packages that no longer fit below the id
 /// ceiling are left out; the caller reports them instead of reusing an id.
+/// Callers pass at least [`FIRST_PACKAGE_TITLE`], raised past any id the
+/// installation's own catalogue records already use.
 #[must_use]
 pub fn plan_labels(first_title: u16, count: usize) -> Vec<LabelIds> {
     let mut plan = Vec::with_capacity(count);
@@ -228,5 +240,20 @@ mod tests {
             }]
         );
         assert!(plan_labels(u16::MAX - 1, 1).is_empty());
+    }
+
+    #[test]
+    fn plans_nothing_for_no_packages() {
+        assert!(plan_labels(1_000, 0).is_empty());
+    }
+
+    #[test]
+    fn package_labels_start_above_the_front_end_strings() {
+        // Highest id the clean installation's `festrings.loc` indexes; the part,
+        // car, tournament and career strings are answered below it.
+        let front_end_max_id: u16 = 24_215;
+        let plan = plan_labels(FIRST_PACKAGE_TITLE, 1);
+        assert!(plan[0].title > front_end_max_id);
+        assert!(plan[0].selector > front_end_max_id);
     }
 }
