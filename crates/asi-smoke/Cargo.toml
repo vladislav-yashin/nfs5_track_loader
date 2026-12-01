@@ -1,0 +1,11 @@
+[package]
+name = "nfs5-asi-smoke"
+description = "Loads the built ASI in a 32-bit process and calls InitializeASI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nfs5-asi-smoke"
+path = "src/main.rs"

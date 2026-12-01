@@ -1,0 +1,59 @@
+﻿## 1. Research spike and hook anchors
+
+- [x] 1.1 Locate the catalog load, the availability scan, the per-mode track list and the file open path in USA v3.5; record functions, globals and record layout in `.local/references/spike-track-catalogue/README.md`.
+- [x] 1.2 Confirm the `0x4A8`-byte record layout against `FEData/Data/nfs5.trk` and against the file set the editor stages into `GameData/Track`.
+- [x] 1.3 Verify the exported package against the working installation copy: contract check passes, empty start scenes do not block a race start, and the circuit name resolves through the locale table rather than the record name.
+- [x] 1.4 Determine whether the engine's `*.scn` and `*.crp` directory enumerations must include packaged files, and record whether `FindFirstFileA`/`FindNextFileA` coverage is required.
+
+## 2. Package contract v1
+
+- [x] 2.1 Publish the versioned manifest schema and the required resource set, with a portable example package layout under `docs/`; verify the example matches the loader's accepted fields.
+- [x] 2.2 Implement discovery and validation in a headless library with a CLI entry point: schema version, id and name limits, path containment, duplicate identity, required and optional resources.
+- [x] 2.3 Add fixture packages and tests for a valid package, an unsupported schema, a missing required resource, a duplicate id against stock and against another package, a traversal reference and an over-long id or name.
+- [ ] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
+
+## 3. ASI skeleton and catalog injection
+
+- [x] 3.1 Add a 32-bit `cdylib` workspace with `InitializeASI`, executable timestamp and image-size guard, configuration file, startup log and no work inside `DllMain`.
+- [x] 3.2 Run discovery at initialization and log one summary line per package with its validation state.
+- [ ] 3.3 Append validated packages to the in-memory catalog after `FUN_004fae20` returns, using the game allocator and the count/pointer globals, and to the filtered list before `FUN_004fbc10` builds the rows; verify the stock records are unchanged and the appended records survive a race and return to the menu.
+  - Implemented and confirmed in game: `brands_hatch_indy` appears as an extra row in the circuit list, and the stock circuits are unchanged. Its label still resolves to the built-in `Not Found` text until 3.5.
+  - Remaining: confirm the appended record survives a race start and a return to the menu.
+- [ ] 3.4 Append `<track-id>.crp` to the availability scan result; verify a package appears in the menu beside stock circuits and that removing it restores the stock list.
+  - Implemented (`track-scan=true` in the startup log); the package row appears beside the stock circuits.
+  - Remaining: removing the package restores the stock list.
+- [ ] 3.5 Append the package display name to the loaded front-end string table (title and selector ids) without editing `festrings.loc`; verify the circuit list shows the manifest name and a stock circuit name is never reused.
+  - Approach decided, see `design.md`: redirect the by-id lookups `0x004E06D0` and `0x00508CB0` and resolve the reserved title id and the `title + 0x28` selector id to loader-owned strings. Appending a synthetic locale pack to `0x00690714` is rejected because those entries are resource objects.
+  - Remaining: implement the hooks, register the two ids per package, and verify the list, the selector and the race screens show the manifest name.
+
+## 4. Virtual file layer
+
+- [x] 4.1 Install `CreateFileA` redirects that map `GameData/Track/<track-id>*` to the package file set, folded case-insensitively, with containment checks and no redirect outside `GameData/Track`. The engine does not import `GetFileAttributesA`, so no attribute hook is needed.
+- [ ] 4.2 Verify that every resource class is served from the package (geometry, textures, edges, environment, map, both start scenes, camera scene) and that a missing package file falls back to the stock path or fails visibly.
+- [ ] 4.3 Confirm the composition with NFS5 Enhanced's own gameplay redirect on the same imports, including a trace log that names the serving layer.
+- [x] 4.4 Cover `FindFirstFileA`/`FindNextFileA` when task 1.4 shows that the engine enumerates packaged `*.scn` or `*.crp` files.
+
+## 5. Acceptance
+
+- [ ] 5.1 Verify discovery, menu selection, race start and return for two independently installed packages on clean Enhanced with an existing profile, and confirm one package launch with the stock catalog restored afterwards.
+- [ ] 5.2 Verify that a broken or duplicate package is reported and leaves the other package and every stock circuit playable.
+- [ ] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
+- [ ] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
+
+## Session handoff
+
+- Next step is 3.5: implement the two display-name hooks (`0x004E06D0`, `0x00508CB0`) as described in
+  `design.md`, register `title` and `title + 0x28` for every package, and log one line per registered
+  id. Note that the current identity planner increments the numeric id and the title id by one per
+  package, so a long package list could make one package's title collide with another package's
+  selector id; allocate both ids per package and cover it with a test.
+- After 3.5, one interactive launch should confirm the list label, then continue with 3.3 (race start
+  and return), 3.4 (removal restores the stock list) and 4.2 (every resource class served).
+- The intro movie does not advance without player input, so every menu verification needs a manual
+  launch and a video skip.
+- Verification build: `dist/nfs5_custom_tracks.asi` is copied to the game directory, and
+  `CustomTracks/brands_hatch_indy/` is installed there. Crash dumps are read from
+  `nfs5_enhanced_crashdump.dmp` (stream type 6, `ExceptionAddress` at `stream_rva + 24`).
+- The repository has no commits yet; the workspace is untracked, and private notes stay under
+  `.local/`.
+

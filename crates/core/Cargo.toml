@@ -1,0 +1,11 @@
+[package]
+name = "nfs5-custom-tracks-core"
+description = "Package contract, discovery and validation for custom NFS5 circuits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

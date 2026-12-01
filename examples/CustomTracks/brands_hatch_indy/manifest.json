@@ -1,0 +1,16 @@
+﻿{
+  "schema": 1,
+  "id": "brands_hatch_indy",
+  "name": "Brands Hatch Indy",
+  "version": "1.0.0",
+  "author": "example author",
+  "resources": {
+    "geometry": "brands_hatch_indy.crp",
+    "textures": "brands_hatch_indy.fsh",
+    "edges": "brands_hatch_indy.edg",
+    "environment": "brands_hatch_indy.env",
+    "map": "brands_hatch_indy.map",
+    "start_forward": "brands_hatch_indy_fstart.scn",
+    "start_backward": "brands_hatch_indy_bstart.scn"
+  }
+}

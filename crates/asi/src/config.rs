@@ -1,0 +1,128 @@
+//! Minimal configuration reader.
+//!
+//! The loader accepts an optional `nfs5_custom_tracks.ini` next to `Porsche.exe`.
+//! The parser is deliberately small: sections are ignored, comments start with
+//! `;` or `#`, and unknown keys are tolerated so an older loader keeps working
+//! with a newer file.
+
+use std::path::Path;
+
+/// Configuration file name next to the executable.
+pub const FILE_NAME: &str = "nfs5_custom_tracks.ini";
+
+/// Loader settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// When false the loader only logs and installs nothing.
+    pub enabled: bool,
+    /// Same scale as NFS5 Enhanced: `0` trace, `1` info, `2` warnings, `3` errors, `4` silent.
+    pub log_level: u8,
+    /// When false the catalogue and circuit-list injection stays off.
+    pub inject_catalogue: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            log_level: 1,
+            inject_catalogue: true,
+        }
+    }
+}
+
+impl Config {
+    /// Reads the configuration file, falling back to defaults.
+    #[must_use]
+    pub fn load(root: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(root.join(FILE_NAME)) else {
+            return Self::default();
+        };
+        Self::parse(&text)
+    }
+
+    /// Parses configuration text.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut config = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty()
+                || line.starts_with(';')
+                || line.starts_with('#')
+                || line.starts_with('[')
+            {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim().to_ascii_lowercase().as_str() {
+                "enabled" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.enabled = enabled;
+                    }
+                }
+                "loglevel" => {
+                    if let Ok(level) = value.parse::<u8>() {
+                        config.log_level = level.min(4);
+                    }
+                }
+                "injectcatalogue" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.inject_catalogue = enabled;
+                    }
+                }
+                _ => {}
+            }
+        }
+        config
+    }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_used_without_a_file() {
+        let config = Config::default();
+        assert!(config.enabled);
+        assert_eq!(config.log_level, 1);
+    }
+
+    #[test]
+    fn reads_the_supported_keys() {
+        let config =
+            Config::parse("; comment\n[Loader]\nEnabled = no\nLogLevel = 3\nUnknown = 1\n");
+        assert!(!config.enabled);
+        assert_eq!(config.log_level, 3);
+    }
+
+    #[test]
+    fn reads_the_catalogue_switch() {
+        assert!(Config::default().inject_catalogue);
+        assert!(!Config::parse("InjectCatalogue = 0").inject_catalogue);
+    }
+
+    #[test]
+    fn clamps_the_log_level() {
+        assert_eq!(Config::parse("LogLevel = 9").log_level, 4);
+    }
+
+    #[test]
+    fn ignores_broken_lines() {
+        let config = Config::parse("garbage\nEnabled = maybe\n");
+        assert!(config.enabled);
+        assert_eq!(config.log_level, 1);
+    }
+}

@@ -1,0 +1,188 @@
+## Context
+
+Players need to install multiple circuits on NFS5 Enhanced without editing the built-in track
+catalog. The engine reads its catalog from `FEData/Data/nfs5.trk` (1192-byte records), builds the
+list of available circuits from a `GameData/Track/*.crp` directory scan, and opens every track
+resource through the Win32 file layer as `GameData/Track/<stem>.<ext>`.
+
+Research for this change is recorded in `.local/references/spike-track-catalogue/` and summarized
+under "Decisions". The anchors below were verified against the USA PC v3.5 executable
+(timestamp `0x393C2E8F`, image size `0x002E3000`) and cross-checked against public reference
+material; no third-party implementation code is reused.
+
+## Goals / Non-Goals
+
+- Define the shared package contract and register playable custom circuits from `CustomTracks/`.
+- This change covers the capability defined in its delta spec.
+- Keep the game installation read-only: no catalog, locale, record or resource file is edited.
+- Keep the loader independent: it does not depend on Open Unleashed or on the editor's internals.
+
+## Decisions
+
+### A package is a flat resource set plus a versioned manifest
+
+`CustomTracks/<track-id>/manifest.json` describes the circuit; the resources are the same names the
+editor already stages into `GameData/Track` (`<track-id>.crp`, `.fsh`, `.edg`, `.env`, `.map`,
+`<track-id>_fstart.scn`, `<track-id>_bstart.scn`, optional `<track-id>_cameras.scn`).
+
+Manifest v1 fields:
+
+```json
+{
+  "schema": 1,
+  "id": "brands_hatch_indy",
+  "name": "Brands Hatch Indy",
+  "version": "1.0.0",
+  "author": "author name",
+  "resources": {
+    "geometry": "brands_hatch_indy.crp",
+    "textures": "brands_hatch_indy.fsh",
+    "edges": "brands_hatch_indy.edg",
+    "environment": "brands_hatch_indy.env",
+    "map": "brands_hatch_indy.map",
+    "start_forward": "brands_hatch_indy_fstart.scn",
+    "start_backward": "brands_hatch_indy_bstart.scn"
+  }
+}
+```
+
+`id` becomes the catalog resource stem and must be a single path segment of at most 19 ASCII
+characters that is not already used by the installation. `name` is the displayed circuit name (at
+most 19 characters, matching the catalog field). Resource references are package-relative file
+names; absolute paths, `..` and nested directories are rejected.
+
+Direction and mirror are engine features, not package variants: the catalog has no variant field,
+the race setup selects the direction and the engine reads the matching start scene. A package
+declares both start scenes so either direction is playable, and mirroring needs no extra data.
+
+### Resource access goes through a name-based virtual file layer
+
+The engine opens every track resource by name through the Win32 file layer, so the loader maps
+`GameData/Track/<track-id>.<ext>` and `GameData/Track/<track-id>_<suffix>` to the package file of
+the same name. This keeps the installation byte-identical, needs no knowledge of CRP/FSH/EDG
+formats, and covers resource names that are not listed in the manifest.
+
+The redirect is installed as an additional `CreateFileA`/`GetFileAttributesA` import hook. NFS5
+Enhanced already redirects `FEData`/`GameData` reads through the same imports, and IAT chains
+compose in install order (loader -> Enhanced -> system), unlike two inline hooks on the same engine
+entry point. Names are matched case-insensitively after path folding, only inside
+`GameData/Track`, and only when the package contains the requested file.
+
+### Catalog records are appended in memory
+
+The catalog is parsed once by `FUN_004fae20` into a game-heap block; the count and pointer are the
+globals `0x00691C94` and `0x00691CE8` (with `0x00691C90` freed at shutdown). After that function
+returns, the loader allocates `(count + added) * 0x4A8` with the game allocator (`FUN_0059ecb0`),
+copies the stock records, appends one normalized record per package, and publishes the new pointer
+and count. The stock block is retained until shutdown so no live reference dangles.
+
+A record carries: numeric id at `+0x00`, front-end label id at `+0x04`, resource stem at `+0x08`,
+short names at `+0x30`/`+0x44`/`+0x58`, category flags at `+0x6C`/`+0x6E`, and 8 result slots of
+`0x4C` bytes from `+0x1B0` (holder name, car name, best time `359999` = empty). The loader picks the
+lowest free numeric id, clears the result slots, and copies the package name into the display fields.
+
+### Display names are resolved through the engine's by-id string lookup
+
+The catalog's `+0x30` field is not the name the circuit list shows: stock records carry stale sibling
+names there (`castle` holds `Forest`, `monaco1` holds `alps`), while `FEData/Locale/FEStrings.csv`
+maps the record's `+0x04` id to the real name (`311` = `Skid Pad`). The front end reads that id with
+`FUN_004fb170` (`catalogue + 0x4A8 * index + 0x04`) and passes it to the global by-id lookup
+`FUN_004e06d0`, which walks the loaded locale packs at `0x00690714` and asks each pack through
+`FUN_00536da0`. An id that no pack answers yields the literal `Not Found` (`0x005D9B38`); that is the
+label the first successful list injection produced before any string was provided.
+
+`festrings.loc` is not edited. The loader reserves the title id and `title + 0x28` (selector) in the
+catalog and redirects the two by-id entry points so those ids resolve to loader-owned NUL-terminated
+strings:
+
+- `0x004E06D0` - the global by-id lookup over the locale pack vector; this is the path the circuit
+  list uses (`0x004FB28B` is its only call inside the track-name method `0x004FB280`);
+- `0x00508CB0` - the `festrings` pack lookup, which shares the same id space and has one caller at
+  `0x00508F4A`.
+
+Each hook is a five-byte jump over the function prologue (`53 8B 5C 24 08` and `A1 58 9D 69 00`
+respectively) with a stub that re-runs the displaced instructions and resumes the original body, so
+every unknown id behaves exactly as before. The strings live for the process lifetime, so a caller may
+keep the returned pointer. Both prologues are verified before patching; on a mismatch the loader logs
+the condition and leaves the built-in fallback label in place, and still never shows another circuit's
+name.
+
+Appending a synthetic pack to `0x00690714` is rejected: those elements are resource objects.
+`FUN_004e05e0` unloads them through `FUN_00531f90`, which reads a resource header at `-0x10` from the
+pointer, selects the pool from the table at `0x006B4F20` and maintains shared refcount lists, so a
+hand-built block would corrupt the heap at shutdown. Rebuilding the loaded string table in place was
+also rejected: every pack keeps seven language blocks with relative offsets, and a partially extended
+table would return an out-of-range slot for any language it was not extended for.
+
+### Front-end list injection anchors
+
+`FUN_004fb750` re-creates the three pointer vectors (`0x00691D00`, `0x00691D04`, `0x00691D08`), scans
+the `*.crp` set and calls `FUN_004fbc10` to build the rows; the loader appends its records at the
+`call FUN_004fbc10` site (`0x004FBA67`).
+
+`FUN_0047fb80(this, pos, value_ptr)` is a `__thiscall` that stores `*value_ptr` at `pos` and pops its
+own arguments, so the value is passed by pointer - exactly as the engine does with `lea 0x1c(%esp)` at
+`0x004FB997`. Row records are allocated with the two-argument wrapper `FUN_0059efc0(0x4A8,
+FUN_004e0780(1))` (`0x004FB942`), the same call the engine uses.
+
+A record with `+0x6C = 0` and `+0x6E = 0` behaves like a normal circuit: category-3 records appear only
+in an explicit mode or through the table at `0x00691E64`, and `+0x6E = 1` additionally marks special
+circuits (monaco, skid pad). `FUN_004fbc10` filters out only the internal `CNFS5.TrackPicture`
+pseudo-track. The front-end initializer builds the list (`0x004D36B9`) before it loads the catalog
+(`0x004D36BE`), so on the first pass the list line is logged before the catalog line.
+
+### Availability is injected into the directory scan result
+
+The front end decides which circuits are selectable by matching catalog records against a
+`GameData/Track/*.crp` scan (`FUN_00471c90`, called once from `FUN_004fb750`). The loader appends
+`<track-id>.crp` for every package to that vector using the engine's own vector helpers, so the
+stock matching, sorting and filtering logic runs unchanged.
+
+### Failure isolation and diagnostics
+
+Discovery runs before the front end builds its lists. A package that fails validation is excluded
+from both the record append and the scan injection, and is reported with its identifier, reason and
+the failing resource or field. Duplicate identities (two packages, or a package and a stock stem)
+keep the stock circuit and the first valid package. The loader writes one summary log at startup
+and never blocks the game.
+
+### Verification
+
+Every check runs on a copy of the installation, never on the fixture:
+
+- Clean 3.5 and Enhanced 1.3.0 with a fresh and an existing profile.
+- One hand-built package, then two independent packages, then one intentionally broken package.
+- Stock `nfs5.trk`, locale tables and `GameData/Track` compared byte-for-byte before and after a
+  session with packages installed.
+- Race start, return to the menu, a restart, and the records screen.
+
+## Provenance
+
+- Anchors and layout facts come from the USA v3.5 executable under test, verified against the
+  clean installation and the editor's staged file set.
+- The public NFS5 Enhanced sources (GPL-3.0) and the public NFS5 reverse-engineering notes were
+  used as reference material only, to cross-check hook sites and file-layer behavior. No source,
+  trampoline or hooking code is copied or ported; the loader is authored independently.
+- The earlier experimental renderer artifacts stay out of this change and are not an implementation
+  template.
+
+## Risks / Trade-offs
+
+- **Engine version coupling** - the anchors are verified for one executable; the loader validates
+  the timestamp and image size and disables itself with a log message on any other build.
+- **Enhanced composition** - the redirect depends on import-hook chaining. If Enhanced changes its
+  hooking strategy, both filters must be re-checked; the loader logs which layer served each
+  redirected open.
+- **Display-name interception** - names depend on two engine entry points. The loader verifies both
+  prologues before patching and degrades to the built-in `Not Found` label with a logged diagnostic
+  when a signature does not match; unknown ids always continue into the original implementation.
+- **Single-language names** - a redirected id returns one string for every language. Circuit names are
+  proper nouns, so this is correct for v1; localized descriptions would need the string-table route
+  instead.
+- **Directory enumeration** - the engine also enumerates `*.scn` (and `*.crp`) in `GameData/Track`.
+  If a packaged circuit needs those enumerations, the virtual file layer must cover
+  `FindFirstFileA`/`FindNextFileA` as well; this is verified before the menu acceptance run.
+- **Memory ownership** - appending replaces a game-heap block; the old block is retained until
+  shutdown, which costs one catalog-sized allocation per session.
+- **Catalog identity limits** - 19-character stem and name limits come from the record fields;
+  longer names are truncated only if the author accepts it, otherwise the package is rejected.
