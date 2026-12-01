@@ -97,9 +97,11 @@ pub const FORWARDER_END: usize = 0x0057_D7B4;
 ///
 /// The ranges are the ones the disassembler reports for the functions, and a
 /// return address of a call at the very end of a function falls inside them, so
-/// no slack is needed: the return addresses of all seven documented sites
-/// (`site + 6`, the length of `call dword ptr [abs32]`) land inside their
-/// owning range.
+/// no slack is needed: the return addresses of the eight direct sites (two strip,
+/// six mesh, `site + 6` because `call dword ptr [abs32]` is six bytes) all land
+/// inside the range that owns them. The forwarder's internal site at
+/// `0x0057D79E` owns nothing by design: it is recognised, and the frame above it
+/// is used instead.
 #[must_use]
 pub fn caller(return_address: usize, outer: usize) -> Option<&'static Caller> {
     let address = if (FORWARDER_START..=FORWARDER_END).contains(&return_address) {

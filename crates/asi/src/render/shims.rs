@@ -85,6 +85,11 @@ static DRAW_FORWARDED: AtomicU64 = AtomicU64::new(0);
 const MISS_SLOTS: usize = 8;
 static MISS_ADDRESS: [AtomicUsize; MISS_SLOTS] = [const { AtomicUsize::new(0) }; MISS_SLOTS];
 static MISS_COUNT: [AtomicU32; MISS_SLOTS] = [const { AtomicU32::new(0) }; MISS_SLOTS];
+/// Where the next new miss goes: the table evicts round-robin, so a front-end
+/// warm-up cannot crowd out the addresses a race produces afterwards.
+static MISS_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// When a draw-family call last arrived, so a session boundary is visible here.
+static DRAWS_AT: AtomicU64 = AtomicU64::new(0);
 
 /// The caller's return address, stored by the naked shims before the tail jump.
 ///
@@ -266,6 +271,27 @@ fn may_replace(
     })
 }
 
+/// An address inside this build, used to name the module that holds the shims.
+fn own_anchor() {}
+
+/// `true` when `address` lies inside this build's own image.
+///
+/// A second `shims::install` without an intervening refill - or a gate loop run
+/// twice - finds the table still holding this build's thunk. Recording that as
+/// the entry's original would make every forwarded call re-enter the shim, so
+/// such an entry is refused instead of wrapped.
+fn is_ours(address: usize) -> bool {
+    if address == 0 {
+        return false;
+    }
+    let ours = unsafe { crate::iat::module_of(own_anchor as *const () as usize) };
+    let Some(ours) = ours else {
+        return false;
+    };
+    let candidate = unsafe { crate::iat::module_of(address) };
+    candidate == Some(ours)
+}
+
 /// Replaces the entries this build draws through, reading each current value
 /// first.
 ///
@@ -374,6 +400,13 @@ pub unsafe fn install(
     let mut replaced = 0_u32;
     for (address, replacement, original, name) in replacements {
         let current = unsafe { patch::read_u32(address) };
+        if is_ours(current as usize) {
+            log::error(format!(
+                "{name} at {address:#010X} already points at this build ({current:#010X}); it is \
+                 left alone rather than wrapped on itself"
+            ));
+            continue;
+        }
         let expected = slots::SLOTS
             .iter()
             .find(|slot| slot.address == address)
@@ -442,7 +475,7 @@ pub unsafe fn install(
             continue;
         }
         let current = unsafe { patch::read_u32(address) };
-        if current == 0 {
+        if current == 0 || is_ours(current as usize) {
             continue;
         }
         original.store(current as usize, Ordering::SeqCst);
@@ -570,8 +603,12 @@ unsafe fn flush_trace_if_due(calls: Option<u64>) {
     let last_call = TRACE_CALLED_AT.swap(now, Ordering::SeqCst);
     // A gap in the traffic is the menu between two races.
     let idle = now.saturating_sub(last_call) >= TRACE_SESSION_GAP.as_millis() as u64;
-    if idle && let Some(trace) = unsafe { TRACE.get() }.as_mut() {
-        trace.finish_session();
+    if idle {
+        if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
+            trace.finish_session();
+        }
+        // The session that just ended owns the misses it produced.
+        reset_misses();
     }
     let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
     let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
@@ -1037,6 +1074,7 @@ unsafe fn absorb(
     indices: *const i32,
 ) -> bool {
     DRAW_TOTAL.fetch_add(1, Ordering::Relaxed);
+    DRAWS_AT.store(now_ms(), Ordering::SeqCst);
     let absorbed = unsafe { try_absorb(topology, return_address, count, vertices, indices) };
     if absorbed {
         DRAW_ABSORBED.fetch_add(1, Ordering::Relaxed);
@@ -1550,6 +1588,11 @@ unsafe fn report_stats() {
         return;
     }
     STATS_LOGGED_AT.store(now, Ordering::SeqCst);
+    // A gap in the draw traffic is the menu between two races: what the previous
+    // session missed says nothing about this one.
+    if now.saturating_sub(DRAWS_AT.load(Ordering::SeqCst)) >= TRACE_SESSION_GAP.as_millis() as u64 {
+        reset_misses();
+    }
     if !log::trace_enabled() {
         return;
     }
@@ -1605,16 +1648,23 @@ fn note_miss(return_address: usize, outer: usize) {
             return;
         }
     }
+    // Round-robin: the newest miss always has a home, so a race that starts after
+    // a busy front end still appears here.
+    let index = MISS_NEXT.fetch_add(1, Ordering::Relaxed) % MISS_SLOTS;
+    MISS_ADDRESS[index].store(address, Ordering::Relaxed);
+    MISS_COUNT[index].store(1, Ordering::Relaxed);
+}
+
+/// Forgets the attribution-miss table.
+///
+/// Called on a session boundary - a gap in the draw traffic, or a finished
+/// material-trace session - so the addresses a session reports belong to it.
+pub fn reset_misses() {
     for index in 0..MISS_SLOTS {
-        if MISS_ADDRESS[index]
-            .compare_exchange(0, address, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            MISS_COUNT[index].fetch_add(1, Ordering::Relaxed);
-            return;
-        }
+        MISS_ADDRESS[index].store(0, Ordering::Relaxed);
+        MISS_COUNT[index].store(0, Ordering::Relaxed);
     }
-    // The table is full: the busiest addresses are the interesting ones anyway.
+    MISS_NEXT.store(0, Ordering::Relaxed);
 }
 
 /// The five most frequent attribution misses, as one log clause.
@@ -1740,6 +1790,61 @@ mod tests {
     }
 
     #[test]
+    fn the_miss_table_keeps_the_newest_addresses() {
+        // A front-end warm-up produces its own misses; round-robin eviction means
+        // the race that follows still appears in the table instead of being
+        // crowded out of a fill-once list.
+        let _serial = serial();
+        reset_misses();
+        for index in 0..16_u32 {
+            note_miss(0x0040_0000 + index as usize * 0x10, 0);
+        }
+        let kept: Vec<usize> = (0..MISS_SLOTS)
+            .map(|index| MISS_ADDRESS[index].load(Ordering::Relaxed))
+            .filter(|address| *address != 0)
+            .collect();
+        assert_eq!(kept.len(), MISS_SLOTS, "the table is full, not stuck");
+        let oldest_kept = kept.iter().copied().min().expect("entries");
+        assert_eq!(
+            oldest_kept,
+            0x0040_0000 + 8 * 0x10,
+            "the eight oldest misses were evicted"
+        );
+        assert!(
+            kept.contains(&(0x0040_0000 + 15 * 0x10)),
+            "the newest miss is present"
+        );
+        reset_misses();
+        assert_eq!(miss_report(), "", "a reset forgets everything");
+    }
+
+    #[test]
+    fn a_counting_gate_counts_and_forwards_to_the_stored_original() {
+        // The gates are naked thunks with `sym` operands: a wrong symbol or a
+        // clobbered register would be invisible until a live session. This calls
+        // one the way the engine does and watches both effects.
+        let _serial = serial();
+        static GATED: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn recorder() {
+            GATED.fetch_add(1, Ordering::SeqCst);
+        }
+        ORIGINAL_DRAW_TRI.store(recorder as *const () as usize, Ordering::SeqCst);
+        let before = CALL_TRI.load(Ordering::SeqCst);
+        GATED.store(0, Ordering::SeqCst);
+
+        let gate: unsafe extern "system" fn() =
+            unsafe { core::mem::transmute(gate_drawtri as *const ()) };
+        unsafe { gate() };
+
+        assert_eq!(CALL_TRI.load(Ordering::SeqCst), before + 1, "counted");
+        assert_eq!(
+            GATED.load(Ordering::SeqCst),
+            1,
+            "the tail jump reached the entry the gate stored"
+        );
+    }
+
+    #[test]
     fn a_draw_asked_for_through_the_forwarder_is_attributed_to_its_real_caller() {
         // `FUN_0057D780` calls the table itself, so the shim sees the forwarder's
         // own site. The frame above it is the submitter, and that is what has to be
@@ -1840,14 +1945,16 @@ mod tests {
     }
 
     #[test]
-    fn a_draw_from_outside_the_four_callers_is_forwarded() {
+    fn a_draw_from_outside_the_six_submitters_is_forwarded() {
         let _serial = serial();
         install_recorders();
         reset();
         select_page(calls::Selection::FirstSeen);
         let vertices = [0_u8; 120];
-        // A return address outside every track submission function.
+        // A return address outside every geometry submitter, and no frame above it
+        // that would be attributed instead.
         RETURN_ADDRESS.store(0x0057_D798 + 6, Ordering::SeqCst);
+        CALLER_FRAME.store(0, Ordering::SeqCst);
         unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
         assert_eq!(
             FORWARDED.lock().expect("not poisoned").draw.len(),
