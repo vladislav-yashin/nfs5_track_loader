@@ -11,6 +11,8 @@
     "environment": "brands_hatch_indy.env",
     "map": "brands_hatch_indy.map",
     "start_forward": "brands_hatch_indy_fstart.scn",
-    "start_backward": "brands_hatch_indy_bstart.scn"
+    "start_backward": "brands_hatch_indy_bstart.scn",
+    "racing_line_forward": "brands_hatch_indy0.lsp",
+    "racing_line_backward": "brands_hatch_indy1.lsp"
   }
 }

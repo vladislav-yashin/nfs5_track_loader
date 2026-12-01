@@ -11,6 +11,8 @@ use nfs5_custom_tracks_core::{Package, is_package_resource_name};
 
 /// Directories whose activity is logged in trace mode.
 const TRACK_DIR: &str = "gamedata\\track\\";
+/// Racing lines live one directory deeper, below [`TRACK_DIR`].
+const RACER_WORK_DIR: &str = "racer\\work\\";
 const CATALOGUE_PATHS: [&str; 2] = ["fedata\\data\\nfs5.trk", "savedata\\nfs5.trk"];
 
 /// Kind of request, used for trace output.
@@ -112,6 +114,9 @@ impl VirtualFiles {
         let Some(file) = relative.strip_prefix(TRACK_DIR) else {
             return Resolution::PassThrough(RequestKind::Other);
         };
+        // The engine reads the racing line as `GameData\Track\racer\work\<stem><0|1>.lsp`,
+        // so the subdirectory is stripped before the bare-name rules apply.
+        let file = file.strip_prefix(RACER_WORK_DIR).unwrap_or(file);
         if file.is_empty() || file.contains('\\') || file.contains(':') {
             return Resolution::PassThrough(RequestKind::Other);
         }
@@ -183,7 +188,9 @@ mod tests {
     "environment": "demo_track.env",
     "map": "demo_track.map",
     "start_forward": "demo_track_fstart.scn",
-    "start_backward": "demo_track_bstart.scn"
+    "start_backward": "demo_track_bstart.scn",
+    "racing_line_forward": "demo_track0.lsp",
+    "racing_line_backward": "demo_track1.lsp"
   }
 }"#;
         std::fs::write(package_dir.join("manifest.json"), manifest).expect("manifest");
@@ -195,6 +202,8 @@ mod tests {
             "demo_track.map",
             "demo_track_fstart.scn",
             "demo_track_bstart.scn",
+            "demo_track0.lsp",
+            "demo_track1.lsp",
         ] {
             std::fs::write(package_dir.join(name), b"placeholder").expect("resource");
         }
@@ -247,6 +256,33 @@ mod tests {
         assert_eq!(
             files.resolve("\\\\server\\share\\demo_track.fsh"),
             Resolution::PassThrough(RequestKind::Other)
+        );
+    }
+
+    #[test]
+    fn serves_the_racing_line_of_the_package_only() {
+        let (root, package_dir) = workspace();
+        let package = load_package(&package_dir).expect("package");
+        let files = VirtualFiles::new(&root, vec![package]);
+
+        let forward = files.resolve(".\\gamedata\\track\\racer\\work\\DEMO_TRACK0.LSP");
+        assert!(
+            matches!(&forward, Resolution::Package(id, path) if id == "demo_track"
+                && path.ends_with("demo_track0.lsp")),
+            "{forward:?}"
+        );
+        let backward = files.resolve("GameData\\Track\\Racer\\Work\\demo_track1.lsp");
+        assert!(
+            matches!(&backward, Resolution::Package(_, path) if path.ends_with("demo_track1.lsp")),
+            "{backward:?}"
+        );
+        assert_eq!(
+            files.resolve("GameData\\Track\\racer\\work\\coastal0.lsp"),
+            Resolution::PassThrough(RequestKind::Track)
+        );
+        assert_eq!(
+            files.resolve("GameData\\Track\\racer\\work\\demo_track_other0.lsp"),
+            Resolution::PassThrough(RequestKind::Track)
         );
     }
 

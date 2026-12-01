@@ -37,6 +37,10 @@ pub struct Resources {
     pub start_forward: String,
     /// Start scene used for the backward direction, `<id>_bstart.scn`.
     pub start_backward: String,
+    /// Racing line used for the forward direction, `<id>0.lsp`.
+    pub racing_line_forward: String,
+    /// Racing line used for the backward direction, `<id>1.lsp`.
+    pub racing_line_backward: String,
 }
 
 /// Package roles a resource can fill.
@@ -50,11 +54,13 @@ pub enum ResourceKind {
     Cameras,
     StartForward,
     StartBackward,
+    RacingLineForward,
+    RacingLineBackward,
 }
 
 impl ResourceKind {
     /// Every role, required first.
-    pub const ALL: [ResourceKind; 8] = [
+    pub const ALL: [ResourceKind; 10] = [
         ResourceKind::Geometry,
         ResourceKind::Textures,
         ResourceKind::Edges,
@@ -62,6 +68,8 @@ impl ResourceKind {
         ResourceKind::Map,
         ResourceKind::StartForward,
         ResourceKind::StartBackward,
+        ResourceKind::RacingLineForward,
+        ResourceKind::RacingLineBackward,
         ResourceKind::Cameras,
     ];
 
@@ -77,6 +85,8 @@ impl ResourceKind {
             ResourceKind::Cameras => "cameras",
             ResourceKind::StartForward => "start_forward",
             ResourceKind::StartBackward => "start_backward",
+            ResourceKind::RacingLineForward => "racing_line_forward",
+            ResourceKind::RacingLineBackward => "racing_line_backward",
         }
     }
 
@@ -89,6 +99,7 @@ impl ResourceKind {
             ResourceKind::Edges => "edg",
             ResourceKind::Environment => "env",
             ResourceKind::Map => "map",
+            ResourceKind::RacingLineForward | ResourceKind::RacingLineBackward => "lsp",
             ResourceKind::Cameras | ResourceKind::StartForward | ResourceKind::StartBackward => {
                 "scn"
             }
@@ -115,6 +126,8 @@ impl Resources {
             ResourceKind::Cameras => self.cameras.as_deref(),
             ResourceKind::StartForward => Some(&self.start_forward),
             ResourceKind::StartBackward => Some(&self.start_backward),
+            ResourceKind::RacingLineForward => Some(&self.racing_line_forward),
+            ResourceKind::RacingLineBackward => Some(&self.racing_line_backward),
         }
     }
 
@@ -346,14 +359,20 @@ fn is_reserved_device_name(name: &str) -> bool {
 ///
 /// Derived names (for example `<id>_audio.scn` or an extra `<id>_laps.scn`) are
 /// served without being listed in the manifest, matching how the installation
-/// stores stock resources.
+/// stores stock resources. The racing lines are also accepted without a
+/// separator, because the engine derives them as `<id><0|1>.lsp`.
 #[must_use]
 pub fn is_package_resource_name(id: &str, file_name: &str) -> bool {
     let id = id.to_ascii_lowercase();
     let file_name = file_name.to_ascii_lowercase();
-    file_name
-        .strip_prefix(&id)
-        .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('_'))
+    let Some(rest) = file_name.strip_prefix(&id) else {
+        return false;
+    };
+    if rest.starts_with('.') || rest.starts_with('_') {
+        return true;
+    }
+    rest.strip_suffix(".lsp")
+        .is_some_and(|digits| digits.len() == 1 && digits.as_bytes()[0].is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -376,6 +395,8 @@ mod tests {
                 cameras: None,
                 start_forward: format!("{id}_fstart.scn"),
                 start_backward: format!("{id}_bstart.scn"),
+                racing_line_forward: format!("{id}0.lsp"),
+                racing_line_backward: format!("{id}1.lsp"),
             },
         }
     }
@@ -424,8 +445,35 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_racing_line_with_a_foreign_extension() {
+        let mut value = manifest("track", "Track");
+        value.resources.racing_line_forward = "track0.scn".into();
+        let findings = value.validate("pkg");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, codes::INVALID_RESOURCE_REFERENCE);
+        assert_eq!(findings[0].field.as_deref(), Some("racing_line_forward"));
+    }
+
+    #[test]
+    fn the_racing_lines_are_required_lsp_resources() {
+        for kind in [
+            ResourceKind::RacingLineForward,
+            ResourceKind::RacingLineBackward,
+        ] {
+            assert_eq!(kind.extension(), "lsp");
+            assert!(kind.is_required());
+        }
+        assert_eq!(ResourceKind::RacingLineForward.key(), "racing_line_forward");
+        assert_eq!(
+            ResourceKind::RacingLineBackward.key(),
+            "racing_line_backward"
+        );
+        assert!(!ResourceKind::Cameras.is_required());
+    }
+
+    #[test]
     fn accepts_a_manifest_with_a_byte_order_mark() {
-        let json = "\u{feff}{\"schema\":1,\"id\":\"track\",\"name\":\"Track\",\"resources\":{\"geometry\":\"track.crp\",\"textures\":\"track.fsh\",\"edges\":\"track.edg\",\"environment\":\"track.env\",\"map\":\"track.map\",\"start_forward\":\"track_fstart.scn\",\"start_backward\":\"track_bstart.scn\"}}";
+        let json = "\u{feff}{\"schema\":1,\"id\":\"track\",\"name\":\"Track\",\"resources\":{\"geometry\":\"track.crp\",\"textures\":\"track.fsh\",\"edges\":\"track.edg\",\"environment\":\"track.env\",\"map\":\"track.map\",\"start_forward\":\"track_fstart.scn\",\"start_backward\":\"track_bstart.scn\",\"racing_line_forward\":\"track0.lsp\",\"racing_line_backward\":\"track1.lsp\"}}";
         let parsed = Manifest::parse("pkg", json).expect("BOM must be tolerated");
         assert_eq!(parsed.id, "track");
     }
@@ -446,5 +494,17 @@ mod tests {
         assert!(is_package_resource_name("coastal", "coastal.env"));
         assert!(!is_package_resource_name("coastal", "coastal2.env"));
         assert!(!is_package_resource_name("coastal", "manifest.json"));
+    }
+
+    #[test]
+    fn racing_lines_are_accepted_without_a_separator() {
+        assert!(is_package_resource_name("demo_track", "demo_track0.lsp"));
+        assert!(is_package_resource_name("demo_track", "DEMO_TRACK1.LSP"));
+        assert!(!is_package_resource_name(
+            "demo_track",
+            "demo_track0.lsp.bak"
+        ));
+        assert!(!is_package_resource_name("demo_track", "demo_track00.lsp"));
+        assert!(!is_package_resource_name("demo_track", "coastal0.lsp"));
     }
 }

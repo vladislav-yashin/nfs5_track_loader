@@ -23,7 +23,8 @@ material; no third-party implementation code is reused.
 
 `CustomTracks/<track-id>/manifest.json` describes the circuit; the resources are the same names the
 editor already stages into `GameData/Track` (`<track-id>.crp`, `.fsh`, `.edg`, `.env`, `.map`,
-`<track-id>_fstart.scn`, `<track-id>_bstart.scn`, optional `<track-id>_cameras.scn`).
+`<track-id>_fstart.scn`, `<track-id>_bstart.scn`, `<track-id>0.lsp`, `<track-id>1.lsp`, optional
+`<track-id>_cameras.scn`).
 
 Manifest v1 fields:
 
@@ -41,7 +42,9 @@ Manifest v1 fields:
     "environment": "brands_hatch_indy.env",
     "map": "brands_hatch_indy.map",
     "start_forward": "brands_hatch_indy_fstart.scn",
-    "start_backward": "brands_hatch_indy_bstart.scn"
+    "start_backward": "brands_hatch_indy_bstart.scn",
+    "racing_line_forward": "brands_hatch_indy0.lsp",
+    "racing_line_backward": "brands_hatch_indy1.lsp"
   }
 }
 ```
@@ -67,6 +70,45 @@ Enhanced already redirects `FEData`/`GameData` reads through the same imports, a
 compose in install order (loader -> Enhanced -> system), unlike two inline hooks on the same engine
 entry point. Names are matched case-insensitively after path folding, only inside
 `GameData/Track`, and only when the package contains the requested file.
+
+### Racing lines are required package resources
+
+The engine loads a racing line before it starts the race and does not treat a missing one as a
+recoverable condition:
+
+- `FUN_004031f0` @0x004031f0 builds `%s%s%d.lsp` (format string at 0x005cbda8, format site
+  `0x00403281`) from the catalog record stem (`record + 0x08`, read at `0x00439e64`). The `%d` is
+  the direction index, so forward is `<stem>0.lsp` and backward is `<stem>1.lsp`.
+- `FUN_004033d0` @0x004033d0 loads that name through `FUN_0059e440`, which ends in `FILE_loadpack`
+  (`0x005321b0`) inside `\real\cmn\loadpack.c`.
+- `FUN_0059e440` probes two roots. On a double miss it hands the empty string `&DAT_005e8e50` (a
+  single `0x00` byte) to the error path `FUN_0056e4a0`, which sets the modal
+  `FILE_loadpack - unable to unpack file` message at line 146 (`0x0056e4ca`). The engine then falls
+  back to a zero-filled racing line (`0x0040342b..0x00403435`) and the race starts only after the
+  player dismisses the dialog.
+
+Every retail circuit ships both files under `GameData\Track\racer\work\` with 2604 bytes (4 + 8*325,
+first dword `1`), so a package cannot be complete without them.
+
+Therefore `racing_line_forward` (`<id>0.lsp`) and `racing_line_backward` (`<id>1.lsp`) are required
+resources of contract v1 and a package that lacks either is rejected at discovery with a
+`missing_resource` finding that names the field. They are not optional with an engine fallback: the
+fallback is a zeroed line plus a modal dialog on every race start, which reads as a loading failure
+to the player, and the loader cannot synthesize a line from the geometry. Declaring them in the
+manifest keeps the file names validator-controlled (plain file name, `.lsp` extension, containment)
+instead of relying on the undeclared-file convention.
+
+The file layer serves them from the package because the engine requests them through the same
+`GameData` path prefix as every other track resource; the redirect strips one optional `racer\work\`
+prefix after `GameData\track\` and then applies the existing bare-name rules, so
+`GameData\Track\racer\work\<id>0.lsp` maps to the declared package file while a stock stem such as
+`racer\work\coastal0.lsp` passes through untouched. `<id><0|1>.lsp` is also accepted as an
+undeclared package file, for parity with the other derived names.
+
+Residual note on the `.crp` container: the racing-line failure is independent of the container
+format. `FUN_004876e0` / `FUN_0059f8f0` accept a header-less raw `karT` container, so the packaged
+geometry loads either way. The remaining distinction is size only: above 16 MB the 24-bit stream
+header cannot describe the payload, so a raw container is the only form the loader accepts today.
 
 ### Catalog records are appended in memory
 

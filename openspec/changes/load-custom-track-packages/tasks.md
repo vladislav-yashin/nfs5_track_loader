@@ -11,6 +11,20 @@
 - [x] 2.2 Implement discovery and validation in a headless library with a CLI entry point: schema version, id and name limits, path containment, duplicate identity, required and optional resources.
 - [x] 2.3 Add fixture packages and tests for a valid package, an unsupported schema, a missing required resource, a duplicate id against stock and against another package, a traversal reference and an over-long id or name.
 - [ ] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
+- [x] 2.5 Add the racing lines to the package contract as required resources: `racing_line_forward`
+  is `<id>0.lsp` and `racing_line_backward` is `<id>1.lsp`, the files the engine loads before it
+  starts a race. A package that lacks either one is rejected at discovery with a `missing_resource`
+  error that names the field, instead of being installed and then stopping the race start behind a
+  modal dialog.
+  - Engine evidence: `FUN_004031f0` @0x004031f0 builds `%s%s%d.lsp` from the catalog record stem
+    (`record + 0x08`, read at 0x00439e64; format string at 0x005cbda8, format site 0x00403281) and
+    `FUN_004033d0` @0x004033d0 loads it through `FUN_0059e440` -> `FILE_loadpack` 0x005321b0.
+    `FUN_0059e440` probes two roots and, on a double miss, hands the empty string `&DAT_005e8e50`
+    to the error path `FUN_0056e4a0` (`\real\cmn\loadpack.c` line 146, message set at 0x0056e4ca),
+    after which the engine falls back to a zero-filled racing line (0x0040342b..0x00403435) and the
+    race only starts once the dialog is dismissed. Every retail circuit ships
+    `GameData\Track\racer\work\<stem>0.lsp` (forward) and `<stem>1.lsp` (backward), 2604 bytes each
+    (4 + 8*325, first dword 1).
 
 ## 3. ASI skeleton and catalog injection
 
@@ -32,6 +46,14 @@
 - [ ] 4.2 Verify that every resource class is served from the package (geometry, textures, edges, environment, map, both start scenes, camera scene) and that a missing package file falls back to the stock path or fails visibly.
 - [ ] 4.3 Confirm the composition with NFS5 Enhanced's own gameplay redirect on the same imports, including a trace log that names the serving layer.
 - [x] 4.4 Cover `FindFirstFileA`/`FindNextFileA` when task 1.4 shows that the engine enumerates packaged `*.scn` or `*.crp` files.
+- [x] 4.5 Serve the racing lines from the package: map `GameData\Track\racer\work\<id>0.lsp` and
+  `<id>1.lsp` to the declared resource of the package. The track redirect strips the optional
+  `racer\work\` prefix after `GameData\track\` and then applies the existing bare-name rules, so the
+  declared file names stay plain file names in the manifest and the package is still resolved by its
+  own identity only; no package file is ever served for another package's or a stock circuit's stem.
+- [ ] 4.6 Verify manually in game: race start in both directions of an installed package without the
+  `FILE_loadpack - unable to unpack file` dialog, and the startup log or serving trace naming the
+  `.lsp` file the layer served. Left unchecked until the interactive run is recorded.
 
 ## 5. Acceptance
 

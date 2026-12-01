@@ -14,6 +14,8 @@ CustomTracks/
     brands_hatch_indy.map
     brands_hatch_indy_fstart.scn
     brands_hatch_indy_bstart.scn
+    brands_hatch_indy0.lsp
+    brands_hatch_indy1.lsp
     brands_hatch_indy_cameras.scn   (optional)
     brands_hatch_indy_audio.scn     (optional, derived)
 ```
@@ -45,7 +47,9 @@ it is limited to **19 printable ASCII characters** and must not start or end wit
     "environment": "brands_hatch_indy.env",
     "map": "brands_hatch_indy.map",
     "start_forward": "brands_hatch_indy_fstart.scn",
-    "start_backward": "brands_hatch_indy_bstart.scn"
+    "start_backward": "brands_hatch_indy_bstart.scn",
+    "racing_line_forward": "brands_hatch_indy0.lsp",
+    "racing_line_backward": "brands_hatch_indy1.lsp"
   }
 }
 ```
@@ -68,15 +72,24 @@ it is limited to **19 printable ASCII characters** and must not start or end wit
 | `map` | yes | `.map` | Top-view map. |
 | `start_forward` | yes | `.scn` | Start scene for the forward direction. |
 | `start_backward` | yes | `.scn` | Start scene for the backward direction. |
+| `racing_line_forward` | yes | `.lsp` | Racing line for the forward direction, `<id>0.lsp`. |
+| `racing_line_backward` | yes | `.lsp` | Racing line for the backward direction, `<id>1.lsp`. |
 | `cameras` | no | `.scn` | Camera scene, when the circuit ships one. |
+
+Both racing lines are required. The engine loads `GameData\Track\racer\work\<id>0.lsp` for the
+forward direction and `<id>1.lsp` for the backward direction before it starts a race. When the file
+is absent it prints `FILE_loadpack - unable to unpack file` at race start and continues with a
+zero-filled line, so the race only begins after the dialog is dismissed. The loader serves the two
+declared files from the package directory instead of the installation copy.
 
 Every resource value is a **single file name**: no directories, no `..`, no drive letters, no
 absolute paths, no control characters, no reserved Windows device names. The file must exist in the
 package directory; the lookup is case-insensitive.
 
 Files that start with the package `id` followed by `.` or `_` are served even when the manifest does
-not list them, so `<id>_audio.scn` and similar extras work without a schema change. Everything else
-in the directory is ignored.
+not list them, so `<id>_audio.scn` and similar extras work without a schema change; `<id><0|1>.lsp`
+is accepted on the same basis because the engine derives the racing-line names without a separator.
+Everything else in the directory is ignored.
 
 Unknown manifest fields are rejected, not ignored, so a typo can never silently drop a resource.
 
