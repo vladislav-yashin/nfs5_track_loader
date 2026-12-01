@@ -135,10 +135,11 @@ raised to `next_free_title` of the loaded catalogue when a record already owns a
 reported and not registered rather than reusing an id, and the startup log names the base id and the
 number of packages that received one.
 
-Evidence: `.local/references/upstream/nfs5_enhanced/GameplayFixes/FEData/Locale/festrings.loc`
-(`LOCI` id census) and the editor's staged record, both recorded in
-`.local/references/spike-track-catalogue/export-findings.md`; the part ids come from the public
-Enhanced subsystem table for the parts shop.
+Evidence: the entry count and the highest id were read from the reference copy of that table
+(`.local/references/upstream/nfs5_enhanced/GameplayFixes/FEData/Locale/festrings.loc`) by counting
+its `LOCI` id/index pairs; the tabulated part ids come from the public Enhanced subsystem table for
+the parts shop; the editor's staged catalogue record (title 24 257) is recorded in
+`.local/references/spike-track-catalogue/export-findings.md`.
 
 ### Front-end list injection anchors
 

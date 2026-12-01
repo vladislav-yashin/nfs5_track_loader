@@ -93,7 +93,8 @@ pub unsafe fn redirect(site: usize, expected: usize, target: usize) -> Result<Ca
     let patched = unsafe { core::slice::from_raw_parts_mut(site as *mut u8, 5) };
     // The displacement is stored first and the opcode last: until the opcode
     // lands, the bytes are still the original call, so a thread that runs the
-    // site in between never decodes a mismatched instruction.
+    // site in between never decodes a mismatched instruction. This same-opcode
+    // guarantee holds for call sites, where old and new opcode are both `E8`.
     patched[1..5].copy_from_slice(&relative.to_le_bytes());
     patched[0] = OPCODE_CALL_REL32;
     let mut ignored = 0_u32;
@@ -133,8 +134,13 @@ pub unsafe fn redirect_entry(
         return Err(format!("entry {address:#010X} is not writable"));
     }
     let patched = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, 5) };
-    // Displacement first, opcode last, so the five displaced bytes stay a valid
-    // instruction until the jump is complete.
+    // Displacement first, opcode last, so a thread running the prologue while it
+    // is patched never sees an `E9` the following bytes do not complete, which
+    // would be a wild jump. The intermediate state is not otherwise a valid
+    // instruction (a one-byte prologue decodes as its original opcode plus four
+    // displacement bytes, and the `mov` of the pack prologue takes the
+    // displacement as an operand), so only the absent opcode makes the window
+    // safe; it runs during `InitializeASI`, before the front end exists.
     patched[1..5].copy_from_slice(&relative.to_le_bytes());
     patched[0] = OPCODE_JMP_REL32;
     let mut ignored = 0_u32;
