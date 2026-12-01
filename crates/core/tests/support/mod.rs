@@ -106,6 +106,8 @@ pub fn standard_files(id: &str) -> Vec<String> {
         format!("{id}.map"),
         format!("{id}_fstart.scn"),
         format!("{id}_bstart.scn"),
+        format!("{id}0.lsp"),
+        format!("{id}1.lsp"),
     ]
 }
 
@@ -125,7 +127,9 @@ pub fn manifest_json(id: &str, name: &str) -> String {
     "environment": "{id}.env",
     "map": "{id}.map",
     "start_forward": "{id}_fstart.scn",
-    "start_backward": "{id}_bstart.scn"
+    "start_backward": "{id}_bstart.scn",
+    "racing_line_forward": "{id}0.lsp",
+    "racing_line_backward": "{id}1.lsp"
   }}
 }}"#
     )

@@ -23,6 +23,24 @@ The loader SHALL expose the circuit with the game's own direction and mirror set
 - **WHEN** the player enables the mirrored variant of an installed package
 - **THEN** the circuit loads from the same package resources
 
+### Requirement: Racing lines for both directions
+
+The package contract SHALL require a racing line for each direction, `racing_line_forward`
+(`<id>0.lsp`) and `racing_line_backward` (`<id>1.lsp`), because the engine loads
+`GameData\Track\racer\work\<id><0|1>.lsp` before it starts a race. The loader SHALL serve the
+declared file of the requested direction from the package and SHALL reject a package that lacks
+either racing line.
+
+#### Scenario: Race with the packaged racing line
+
+- **WHEN** the engine requests the racing line of the forward or the backward direction of an installed package
+- **THEN** the loader serves the declared file of that direction from the package directory instead of the installation copy
+
+#### Scenario: Reject a package without a racing line
+
+- **WHEN** a package does not ship both declared racing lines
+- **THEN** discovery reports the missing resource by field name and the package is not offered to the engine
+
 ### Requirement: Additive track registration
 
 The loader SHALL list playable custom circuits alongside built-in circuits and start supported events from their packaged resources without editing the built-in catalog or requiring a new profile.

@@ -14,8 +14,10 @@ fn loads_a_complete_package_and_serves_derived_files() {
 
     let package = load_package(&dir).expect("package must load");
     assert_eq!(package.id(), "test_circuit");
-    assert_eq!(package.file_count(), 8);
+    assert_eq!(package.file_count(), 10);
     assert!(package.resolve("TEST_CIRCUIT.CRP").is_some());
+    assert!(package.resolve("test_circuit0.lsp").is_some());
+    assert!(package.resolve("test_circuit1.lsp").is_some());
     assert!(package.resolve("test_circuit_audio.scn").is_some());
     assert!(package.resolve("test_circuit_cameras.scn").is_none());
     assert!(package.resolve("unrelated.bin").is_none());
@@ -80,6 +82,23 @@ fn declares_the_optional_camera_scene_resource() {
     fs::write(dir.join("cam_track_cameras.scn"), b"placeholder").expect("camera scene");
 
     let package = load_package(&dir).expect("camera scene is optional but declared");
-    assert_eq!(package.file_count(), 8);
+    assert_eq!(package.file_count(), 10);
     assert!(package.resolve("cam_track_cameras.scn").is_some());
+}
+
+#[test]
+fn rejects_a_package_without_the_forward_racing_line() {
+    let workspace = Workspace::new();
+    let dir = workspace.package("no_racing_line", "test_circuit", "Test Circuit", |files| {
+        files.retain(|file| file != "test_circuit0.lsp");
+    });
+
+    let findings = load_package(&dir).expect_err("a missing racing line must be rejected");
+    let missing: Vec<_> = findings
+        .iter()
+        .filter(|finding| finding.code == codes::MISSING_RESOURCE)
+        .collect();
+    assert_eq!(missing.len(), 1, "{findings:?}");
+    assert_eq!(missing[0].field.as_deref(), Some("racing_line_forward"));
+    assert_eq!(missing[0].resource.as_deref(), Some("test_circuit0.lsp"));
 }

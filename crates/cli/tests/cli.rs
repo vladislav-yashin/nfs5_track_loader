@@ -45,7 +45,7 @@ fn json_output_is_parseable() {
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
     assert_eq!(value["summary"]["installed"], 1);
     assert_eq!(value["packages"][0]["id"], "brands_hatch_indy");
-    assert_eq!(value["packages"][0]["files"], 7);
+    assert_eq!(value["packages"][0]["files"], 9);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn exits_with_one_when_a_package_is_rejected() {
     let package = temp.join("CustomTracks").join("broken");
     let _ = fs::remove_dir_all(&temp);
     fs::create_dir_all(&package).expect("package dir");
-    fs::write(package.join("manifest.json"), r#"{"schema": 2, "id": "broken", "name": "Broken", "resources": {"geometry": "broken.crp", "textures": "broken.fsh", "edges": "broken.edg", "environment": "broken.env", "map": "broken.map", "start_forward": "broken_fstart.scn", "start_backward": "broken_bstart.scn"}}"#).expect("manifest");
+    fs::write(package.join("manifest.json"), r#"{"schema": 2, "id": "broken", "name": "Broken", "resources": {"geometry": "broken.crp", "textures": "broken.fsh", "edges": "broken.edg", "environment": "broken.env", "map": "broken.map", "start_forward": "broken_fstart.scn", "start_backward": "broken_bstart.scn", "racing_line_forward": "broken0.lsp", "racing_line_backward": "broken1.lsp"}}"#).expect("manifest");
 
     let root = temp.join("CustomTracks");
     let output = run(&["check", root.to_str().expect("utf-8 path")]);
