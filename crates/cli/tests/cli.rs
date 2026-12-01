@@ -45,7 +45,7 @@ fn json_output_is_parseable() {
     let value: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
     assert_eq!(value["summary"]["installed"], 1);
     assert_eq!(value["packages"][0]["id"], "brands_hatch_indy");
-    assert_eq!(value["packages"][0]["files"], 9);
+    assert_eq!(value["packages"][0]["files"], 12);
 }
 
 #[test]

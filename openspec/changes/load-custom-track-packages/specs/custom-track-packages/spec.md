@@ -41,6 +41,38 @@ either racing line.
 - **WHEN** a package does not ship both declared racing lines
 - **THEN** discovery reports the missing resource by field name and the package is not offered to the engine
 
+### Requirement: Optional sky resources
+
+The package contract SHALL accept the engine's three sky files as one optional group: `sky_textures`
+(`.fsh`), `sky_geometry` (`.bin`) and `sky_config` (`.txt`). The group SHALL be all-or-none, and a
+package that declares none SHALL stay valid.
+
+#### Scenario: Reject a partial sky group
+
+- **WHEN** a package declares only some of `sky_textures`, `sky_geometry` and `sky_config`
+- **THEN** discovery reports the missing field by name and the package is not offered to the engine
+
+#### Scenario: Accept a package without sky resources
+
+- **WHEN** a package declares none of the three sky resources
+- **THEN** the package is valid and the loader leaves its sky requests to the installation
+
+### Requirement: Packaged sky served by role
+
+The loader SHALL serve a `GameData\Track\Sky\<id>.<ext>` request of an installed package from the
+declared file of the matching role, whatever that file is named, and SHALL leave a stock stem and a
+package without a sky group untouched.
+
+#### Scenario: Render the packaged sky
+
+- **WHEN** the engine requests the sky file of a package that declares the sky group
+- **THEN** the loader serves the declared file of that role from the package directory and the circuit renders its own sky
+
+#### Scenario: Render the default sky
+
+- **WHEN** the requested sky stem belongs to a stock circuit or to a package without a sky group
+- **THEN** the request continues into the installation and the engine renders its default sky
+
 ### Requirement: Additive track registration
 
 The loader SHALL list playable custom circuits alongside built-in circuits and start supported events from their packaged resources without editing the built-in catalog or requiring a new profile.

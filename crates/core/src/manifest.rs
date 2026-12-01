@@ -41,6 +41,18 @@ pub struct Resources {
     pub racing_line_forward: String,
     /// Racing line used for the backward direction, `<id>1.lsp`.
     pub racing_line_backward: String,
+    /// Optional sky texture archive, served as the engine's
+    /// `GameData\Track\Sky\<id>.fsh`; the editor stages `<id>_sky.fsh`.
+    #[serde(default)]
+    pub sky_textures: Option<String>,
+    /// Optional sky geometry, served as `GameData\Track\Sky\<id>.bin`; the
+    /// editor stages `<id>_sky.bin`.
+    #[serde(default)]
+    pub sky_geometry: Option<String>,
+    /// Optional sky layer configuration, served as
+    /// `GameData\Track\Sky\<id>.txt`; the editor stages `<id>_sky.txt`.
+    #[serde(default)]
+    pub sky_config: Option<String>,
 }
 
 /// Package roles a resource can fill.
@@ -56,11 +68,14 @@ pub enum ResourceKind {
     StartBackward,
     RacingLineForward,
     RacingLineBackward,
+    SkyTextures,
+    SkyGeometry,
+    SkyConfig,
 }
 
 impl ResourceKind {
     /// Every role, required first.
-    pub const ALL: [ResourceKind; 10] = [
+    pub const ALL: [ResourceKind; 13] = [
         ResourceKind::Geometry,
         ResourceKind::Textures,
         ResourceKind::Edges,
@@ -71,6 +86,17 @@ impl ResourceKind {
         ResourceKind::RacingLineForward,
         ResourceKind::RacingLineBackward,
         ResourceKind::Cameras,
+        ResourceKind::SkyTextures,
+        ResourceKind::SkyGeometry,
+        ResourceKind::SkyConfig,
+    ];
+
+    /// The sky group the engine loads beside the circuit. The members are
+    /// optional but only as a group: see [`Resources::sky_group`].
+    pub const SKY_GROUP: [ResourceKind; 3] = [
+        ResourceKind::SkyTextures,
+        ResourceKind::SkyGeometry,
+        ResourceKind::SkyConfig,
     ];
 
     /// Manifest key of the role.
@@ -87,6 +113,9 @@ impl ResourceKind {
             ResourceKind::StartBackward => "start_backward",
             ResourceKind::RacingLineForward => "racing_line_forward",
             ResourceKind::RacingLineBackward => "racing_line_backward",
+            ResourceKind::SkyTextures => "sky_textures",
+            ResourceKind::SkyGeometry => "sky_geometry",
+            ResourceKind::SkyConfig => "sky_config",
         }
     }
 
@@ -95,10 +124,12 @@ impl ResourceKind {
     pub fn extension(self) -> &'static str {
         match self {
             ResourceKind::Geometry => "crp",
-            ResourceKind::Textures => "fsh",
+            ResourceKind::Textures | ResourceKind::SkyTextures => "fsh",
             ResourceKind::Edges => "edg",
             ResourceKind::Environment => "env",
             ResourceKind::Map => "map",
+            ResourceKind::SkyGeometry => "bin",
+            ResourceKind::SkyConfig => "txt",
             ResourceKind::RacingLineForward | ResourceKind::RacingLineBackward => "lsp",
             ResourceKind::Cameras | ResourceKind::StartForward | ResourceKind::StartBackward => {
                 "scn"
@@ -109,7 +140,13 @@ impl ResourceKind {
     /// `true` when the package cannot run without the role.
     #[must_use]
     pub fn is_required(self) -> bool {
-        !matches!(self, ResourceKind::Cameras)
+        !matches!(
+            self,
+            ResourceKind::Cameras
+                | ResourceKind::SkyTextures
+                | ResourceKind::SkyGeometry
+                | ResourceKind::SkyConfig
+        )
     }
 }
 
@@ -128,7 +165,21 @@ impl Resources {
             ResourceKind::StartBackward => Some(&self.start_backward),
             ResourceKind::RacingLineForward => Some(&self.racing_line_forward),
             ResourceKind::RacingLineBackward => Some(&self.racing_line_backward),
+            ResourceKind::SkyTextures => self.sky_textures.as_deref(),
+            ResourceKind::SkyGeometry => self.sky_geometry.as_deref(),
+            ResourceKind::SkyConfig => self.sky_config.as_deref(),
         }
+    }
+
+    /// Splits the sky group into its declared and its missing members.
+    ///
+    /// The engine loads the three sky files together, so the group is valid in
+    /// exactly two states: fully declared or not declared at all.
+    #[must_use]
+    pub fn sky_group(&self) -> (Vec<ResourceKind>, Vec<ResourceKind>) {
+        ResourceKind::SKY_GROUP
+            .into_iter()
+            .partition(|kind| self.get(*kind).is_some())
     }
 
     /// Iterates the declared roles in [`ResourceKind::ALL`] order.
@@ -228,6 +279,31 @@ impl Manifest {
                         .with_resource(name),
                 ),
             }
+        }
+
+        let (declared_sky, missing_sky) = self.resources.sky_group();
+        if !declared_sky.is_empty() && !missing_sky.is_empty() {
+            let declared = declared_sky
+                .iter()
+                .map(|kind| kind.key())
+                .collect::<Vec<_>>()
+                .join("', '");
+            let missing = missing_sky
+                .iter()
+                .map(|kind| kind.key())
+                .collect::<Vec<_>>()
+                .join("', '");
+            findings.push(
+                Diagnostic::error(
+                    codes::INCOMPLETE_SKY_GROUP,
+                    directory,
+                    format!(
+                        "the sky resources are all-or-none: '{declared}' declared, missing '{missing}'; \
+                         drop the declared one to use the engine's default sky"
+                    ),
+                )
+                .with_field(missing_sky[0].key()),
+            );
         }
 
         findings
@@ -398,6 +474,9 @@ mod tests {
                 start_backward: format!("{id}_bstart.scn"),
                 racing_line_forward: format!("{id}0.lsp"),
                 racing_line_backward: format!("{id}1.lsp"),
+                sky_textures: None,
+                sky_geometry: None,
+                sky_config: None,
             },
         }
     }
@@ -470,6 +549,67 @@ mod tests {
             "racing_line_backward"
         );
         assert!(!ResourceKind::Cameras.is_required());
+    }
+
+    #[test]
+    fn the_sky_resources_are_optional_and_typed() {
+        for (kind, key, extension) in [
+            (ResourceKind::SkyTextures, "sky_textures", "fsh"),
+            (ResourceKind::SkyGeometry, "sky_geometry", "bin"),
+            (ResourceKind::SkyConfig, "sky_config", "txt"),
+        ] {
+            assert_eq!(kind.key(), key);
+            assert_eq!(kind.extension(), extension);
+            assert!(!kind.is_required(), "{key} is optional");
+        }
+        assert_eq!(ResourceKind::SKY_GROUP.len(), 3);
+        assert_eq!(
+            ResourceKind::SKY_GROUP
+                .iter()
+                .map(|kind| kind.key())
+                .collect::<Vec<_>>(),
+            vec!["sky_textures", "sky_geometry", "sky_config"]
+        );
+    }
+
+    #[test]
+    fn accepts_a_package_without_the_sky_group() {
+        let findings = manifest("track", "Track").validate("pkg");
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn accepts_a_complete_sky_group() {
+        let mut value = manifest("track", "Track");
+        value.resources.sky_textures = Some("track_sky.fsh".into());
+        value.resources.sky_geometry = Some("track_sky.bin".into());
+        value.resources.sky_config = Some("track_sky.txt".into());
+        let findings = value.validate("pkg");
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn rejects_a_partial_sky_group_and_names_the_missing_field() {
+        let mut value = manifest("track", "Track");
+        value.resources.sky_textures = Some("track_sky.fsh".into());
+        value.resources.sky_geometry = Some("track_sky.bin".into());
+        let findings = value.validate("pkg");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, codes::INCOMPLETE_SKY_GROUP);
+        assert_eq!(findings[0].field.as_deref(), Some("sky_config"));
+        assert!(findings[0].message.contains("sky_config"), "{findings:?}");
+    }
+
+    #[test]
+    fn rejects_a_sky_group_with_a_foreign_extension() {
+        let mut value = manifest("track", "Track");
+        value.resources.sky_textures = Some("track_sky.fsh".into());
+        value.resources.sky_geometry = Some("track_sky.fsh".into());
+        value.resources.sky_config = Some("track_sky.txt".into());
+        let findings = value.validate("pkg");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, codes::INVALID_RESOURCE_REFERENCE);
+        assert_eq!(findings[0].field.as_deref(), Some("sky_geometry"));
     }
 
     #[test]
