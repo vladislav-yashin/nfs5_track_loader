@@ -7,11 +7,16 @@
 
 use std::path::Path;
 
+use crate::render::calls;
+
 /// Configuration file name next to the executable.
 pub const FILE_NAME: &str = "nfs5_custom_tracks.ini";
 
+/// Renderer plug-in the accelerated path expects, as the engine loads it.
+pub const DEFAULT_PLUGIN: &str = "dx11z.dll";
+
 /// Loader settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// When false the loader only logs and installs nothing.
     pub enabled: bool,
@@ -19,6 +24,14 @@ pub struct Config {
     pub log_level: u8,
     /// When false the catalogue and circuit-list injection stays off.
     pub inject_catalogue: bool,
+    /// When false the accelerated rendering path is not installed at all.
+    pub accelerate_rendering: bool,
+    /// Which page the accelerated path draws through its own pipeline.
+    pub acceleration_page: calls::Selection,
+    /// When true the material state traffic of the session is written out.
+    pub material_trace: bool,
+    /// Renderer plug-in the accelerated path waits for.
+    pub renderer_plugin: String,
 }
 
 impl Default for Config {
@@ -27,6 +40,10 @@ impl Default for Config {
             enabled: true,
             log_level: 1,
             inject_catalogue: true,
+            accelerate_rendering: true,
+            acceleration_page: calls::Selection::FirstSeen,
+            material_trace: false,
+            renderer_plugin: DEFAULT_PLUGIN.to_owned(),
         }
     }
 }
@@ -74,6 +91,22 @@ impl Config {
                         config.inject_catalogue = enabled;
                     }
                 }
+                "acceleraterendering" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.accelerate_rendering = enabled;
+                    }
+                }
+                "accelerationpage" => {
+                    config.acceleration_page = calls::Selection::parse(value);
+                }
+                "materialtrace" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.material_trace = enabled;
+                    }
+                }
+                "rendererplugin" if !value.is_empty() => {
+                    config.renderer_plugin = value.to_owned();
+                }
                 _ => {}
             }
         }
@@ -98,6 +131,40 @@ mod tests {
         let config = Config::default();
         assert!(config.enabled);
         assert_eq!(config.log_level, 1);
+        assert!(
+            config.accelerate_rendering,
+            "acceleration is on when available"
+        );
+        assert_eq!(config.acceleration_page, calls::Selection::FirstSeen);
+        assert!(
+            !config.material_trace,
+            "the trace is a diagnostic, not a default"
+        );
+        assert_eq!(config.renderer_plugin, DEFAULT_PLUGIN);
+    }
+
+    #[test]
+    fn reads_the_acceleration_switches() {
+        let config = Config::parse(
+            "AccelerateRendering = 0\nAccelerationPage = 42\nMaterialTrace = 1\n\
+             RendererPlugin = dx7z.dll\n",
+        );
+        assert!(!config.accelerate_rendering);
+        assert_eq!(config.acceleration_page, calls::Selection::Handle(42));
+        assert!(config.material_trace);
+        assert_eq!(config.renderer_plugin, "dx7z.dll");
+    }
+
+    #[test]
+    fn the_page_selection_falls_back_to_automatic() {
+        assert_eq!(
+            Config::parse("AccelerationPage = auto").acceleration_page,
+            calls::Selection::FirstSeen
+        );
+        assert_eq!(
+            Config::parse("AccelerationPage = nonsense").acceleration_page,
+            calls::Selection::FirstSeen
+        );
     }
 
     #[test]

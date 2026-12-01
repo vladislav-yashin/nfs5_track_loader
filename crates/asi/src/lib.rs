@@ -21,6 +21,8 @@ mod inject;
 mod log;
 #[cfg(target_arch = "x86")]
 mod patch;
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+mod render;
 #[cfg(target_arch = "x86")]
 mod strings;
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
@@ -85,6 +87,9 @@ fn run() {
     if override_root.is_none() && !verify_executable() {
         return;
     }
+    // The executable guard gates every patch, including the renderer dispatch
+    // table: a process that was not verified gets the file layer and nothing else.
+    let executable_verified = override_root.is_none();
 
     if !config.enabled {
         log::info("loader disabled by configuration");
@@ -154,7 +159,14 @@ fn run() {
         log::error("cannot resolve the game module; file layer not installed");
         return;
     }
-    install_game_layer(module, files, injection, served, config.inject_catalogue);
+    install_game_layer(
+        module,
+        files,
+        injection,
+        served,
+        &config,
+        executable_verified,
+    );
 }
 
 #[cfg(target_arch = "x86")]
@@ -163,7 +175,8 @@ fn install_game_layer(
     files: vfs::VirtualFiles,
     injection: Injection,
     served: usize,
-    inject: bool,
+    config: &config::Config,
+    executable_verified: bool,
 ) {
     let installed = unsafe { hooks::install(module, files) };
     log::info(format!(
@@ -174,7 +187,20 @@ fn install_game_layer(
         log::error("package resources cannot be served without the CreateFileA hook");
     }
 
-    if !inject {
+    let acceleration = render::Acceleration {
+        enabled: config.accelerate_rendering,
+        plugin: config.renderer_plugin.clone(),
+        page: config.acceleration_page,
+        trace: config.material_trace,
+        executable_verified,
+    };
+    if render::install(module, &acceleration) {
+        log::info(
+            "accelerated rendering path installed; the dispatch table is rewritten when it verifies",
+        );
+    }
+
+    if !config.inject_catalogue {
         log::info("catalogue injection disabled by configuration");
         return;
     }
@@ -196,9 +222,18 @@ fn install_game_layer(
     _files: vfs::VirtualFiles,
     _injection: Injection,
     served: usize,
-    _inject: bool,
+    config: &config::Config,
+    executable_verified: bool,
 ) {
     let _ = served;
+    let acceleration = render::Acceleration {
+        enabled: config.accelerate_rendering,
+        plugin: config.renderer_plugin.clone(),
+        page: config.acceleration_page,
+        trace: config.material_trace,
+        executable_verified,
+    };
+    render::install(core::ptr::null_mut(), &acceleration);
     log::warn("this build has no hook layer: build the ASI for i686-pc-windows-gnu");
 }
 
