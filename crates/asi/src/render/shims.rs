@@ -97,6 +97,8 @@ const THIRD_ARGUMENT: u32 = 2;
 static TRACE_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 /// Set once the taken-over page has been logged.
 static PAGE_REPORTED: AtomicBool = AtomicBool::new(false);
+/// Set once the first absorbed submission has been logged.
+static FIRST_ABSORB_REPORTED: AtomicBool = AtomicBool::new(false);
 /// The clock the flushes are measured against.
 static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// When the summary was last written, in milliseconds since `STARTED`.
@@ -359,6 +361,12 @@ pub unsafe fn install(resolve: impl Fn(&str) -> Option<u32>) -> bool {
 #[must_use]
 pub fn is_installed() -> bool {
     REPLACED.load(Ordering::SeqCst) != 0
+}
+
+/// How many dispatch entries the last install replaced.
+#[must_use]
+pub fn replaced() -> u32 {
+    REPLACED.load(Ordering::SeqCst)
 }
 
 /// Turns on the material trace for this session.
@@ -943,6 +951,17 @@ unsafe fn absorb(
     if accepted.stored_triangles == 0 {
         unsafe { note_forwarded(topology, count) };
         return false;
+    }
+    // The one line that says the takeover is taking geometry, not just installed:
+    // the session log states it once, on the first absorbed submission.
+    if !FIRST_ABSORB_REPORTED.swap(true, Ordering::SeqCst) {
+        log::info(format!(
+            "acceleration is active: the first absorbed submission ({} triangle(s) from {} on \
+             page {}) is batched for this build's own pipeline",
+            batch.triangles(),
+            caller.name,
+            key.page
+        ));
     }
     if let Err(error) = unsafe { draw_buckets(pipeline, &accepted.ready) } {
         log::error(format!(

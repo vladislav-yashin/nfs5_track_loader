@@ -23,6 +23,8 @@
 //! byte-identical; only its dispatch table in memory is redirected, and only for
 //! the entries this milestone draws through.
 
+#[cfg(all(windows, any(target_arch = "x86", test)))]
+pub mod arm;
 pub mod batch;
 pub mod calls;
 #[cfg(all(windows, target_arch = "x86"))]
@@ -96,6 +98,11 @@ pub fn install(module: *mut c_void, settings: &Acceleration) -> bool {
             settings.executable_verified,
         )
     };
+    // The import watch cannot see a plug-in that a middleware loads from its own
+    // module, so the takeover is also armed from the engine's own renderer calls:
+    // the gates verify the table against the module that owns it, by address,
+    // whenever the engine reaches one of them.
+    let gated = unsafe { arm::install_gates() };
     if watched {
         log::info(format!(
             "acceleration armed for '{}', page {}",
@@ -106,7 +113,7 @@ pub fn install(module: *mut c_void, settings: &Acceleration) -> bool {
             }
         ));
     }
-    watched
+    watched || gated > 0
 }
 
 /// Installs the accelerated path's observation layer.

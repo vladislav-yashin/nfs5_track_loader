@@ -70,6 +70,26 @@ Recorded once per session, verbatim:
 - One game session per run. The log file `nfs5_custom_tracks.log` is copied out and cleared between
   runs so each run directory holds exactly one session log.
 
+### Arming evidence
+
+A run only counts as an accelerated run if the session log says the takeover armed. These lines, in
+this order, are what to look for in `nfs5_custom_tracks.log` before reading any frame number:
+
+- `arm gate installed at 0x005758C3` and `arm gate installed at 0x004A53AF` - this build reached the
+  engine's own `init@0` and `pageflip@0` call sites. An `the arm gate at ... is unavailable` line
+  instead means the image differs from the one the loader was verified against, and the import watch
+  is the only path left.
+- `dispatch table rewritten for 'dx11z.dll' at ...` - the module that owns the table, how many slots
+  reproduced its exports and how many entries were replaced. Its absence, with an
+  `acceleration is not armed: ...` line, names the reason: an unresolved table, an unidentified owner,
+  a foreign table, or an entry this build replaces that the plug-in does not own.
+- `device capture:` with a feature level and buffer format - the plug-in's device was captured. If the
+  module was attached but never called `D3D11CreateDeviceAndSwapChain`, no such line appears.
+- `acceleration is active: the first absorbed submission ...` - geometry is being drawn by this build,
+  not just installed.
+- `frame counters: N bucket(s), M draw(s), ... absorbed triangle(s), ... forwarded` once a second at
+  `LogLevel = 3` - the frame-level confirmation.
+
 ### Car, route and laps
 
 - One car from the installation roster, fixed for the whole matrix, no opponents, no traffic, dry

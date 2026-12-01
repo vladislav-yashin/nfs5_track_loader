@@ -15,6 +15,7 @@ use crate::trampoline::{displacement, verify_prologue};
 
 const OPCODE_CALL_REL32: u8 = 0xE8;
 const OPCODE_JMP_REL32: u8 = 0xE9;
+const OPCODE_NOP: u8 = 0x90;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
 unsafe extern "system" {
@@ -145,6 +146,59 @@ pub unsafe fn redirect_entry(
     patched[0] = OPCODE_JMP_REL32;
     let mut ignored = 0_u32;
     unsafe { VirtualProtect(address as *mut c_void, 5, old, &mut ignored) };
+
+    Ok(())
+}
+
+/// Points a six-byte `call dword ptr [slot]` site at `target`.
+///
+/// The engine calls its renderer through `FF 15 <slot>`: an indirect call that
+/// reads the pointer out of the dispatch table. Five bytes of `E8 rel32` plus one
+/// `NOP` fill the same six bytes, so the instruction that followed the call still
+/// runs: the return address lands on the padding byte, which falls through into
+/// it. The engine pushes no arguments at these sites, so no stack layout changes.
+///
+/// The patch is not undone later. No order of writing the six bytes is safe for
+/// a thread that runs the site while it is restored - the half-written form
+/// either calls through a partly rewritten slot address or decodes as a wild
+/// branch - and the stub it installs is the thing that forwards anyway.
+///
+/// # Safety
+///
+/// `site` must point into executable memory of the running game image, and
+/// `target` must have the signature of the function the site calls.
+pub unsafe fn redirect_slot_call(
+    site: usize,
+    expected: [u8; 6],
+    target: usize,
+) -> Result<(), String> {
+    let mut current = [0_u8; 6];
+    if !read_bytes(site, &mut current) {
+        return Err(format!("site {site:#010X} is not readable"));
+    }
+    if current != expected {
+        return Err(format!(
+            "site {site:#010X} holds {current:02X?}, expected {expected:02X?}"
+        ));
+    }
+
+    let relative = displacement(site, target)?;
+
+    let mut old = 0_u32;
+    let ok = unsafe { VirtualProtect(site as *mut c_void, 6, PAGE_EXECUTE_READWRITE, &mut old) };
+    if ok == 0 {
+        return Err(format!("site {site:#010X} is not writable"));
+    }
+    let patched = unsafe { core::slice::from_raw_parts_mut(site as *mut u8, 6) };
+    // Operand and padding first, opcode last. The half-written form is the
+    // original `FF 15` reading a partly rewritten slot address, which is not a
+    // valid instruction, so the opcode is written last; the window exists only
+    // during `InitializeASI`, before the engine has a renderer to call.
+    patched[1..5].copy_from_slice(&relative.to_le_bytes());
+    patched[5] = OPCODE_NOP;
+    patched[0] = OPCODE_CALL_REL32;
+    let mut ignored = 0_u32;
+    unsafe { VirtualProtect(site as *mut c_void, 6, old, &mut ignored) };
 
     Ok(())
 }

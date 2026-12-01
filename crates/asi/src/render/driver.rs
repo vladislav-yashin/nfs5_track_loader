@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use crate::iat;
 use crate::log;
 use crate::render::slots;
-use crate::render::{capture, plan, shims};
+use crate::render::{arm, capture, plan, shims};
 
 /// Number of slots the engine fills.
 const SLOT_COUNT: usize = slots::SLOTS.len();
@@ -234,6 +234,8 @@ unsafe fn finish() {
         log::error("acceleration is refused: the dispatch table accepted no entry");
         return;
     }
+    // The arm gates would find the table already theirs; say so once here.
+    arm::note_armed();
     // Everything that decides the mode is known by now, so the session log states
     // it once, from the same function the tests exercise.
     log::info(
@@ -243,6 +245,15 @@ unsafe fn finish() {
         )
         .describe(),
     );
+}
+
+/// Records that the dispatch table was rewritten, and by which module's exports.
+///
+/// Used by the arm gates, which reach the table without observing the plug-in
+/// load: the mode line and the device capture both ask the same two flags.
+pub fn note_table_handled(module: *mut c_void) {
+    DRIVER_MODULE.store(module as usize, Ordering::SeqCst);
+    FINISHED.store(true, Ordering::SeqCst);
 }
 
 /// The decision the observed evidence supports right now.

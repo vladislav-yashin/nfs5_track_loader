@@ -109,6 +109,12 @@ pub const TFREE: usize = 0x006B_D94C;
 pub const PAGE_FLIP: usize = 0x006B_D948;
 /// Address of `clearwindow@0`.
 pub const CLEAR_WINDOW: usize = 0x006B_D91C;
+/// Address of `init@0`.
+///
+/// Not shimmed: the engine's only call of it is the gate this build arms the
+/// takeover from, because it runs after the table is filled and before the
+/// plug-in creates its device.
+pub const INIT: usize = 0x006B_D95C;
 
 /// The entries this build overwrites, and therefore the ones that must verify
 /// before any of them is replaced.
