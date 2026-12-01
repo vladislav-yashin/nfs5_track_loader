@@ -1,0 +1,10 @@
+# Synthetic counts written by hand for the diff test, not a captured lap; real laps land under .local/ when task 2.2 is driven in the game.
+material trace calls=4820 out_of_range=0
+id 10 set x512 last 2
+id 20 set x96 last 1
+id 26 set x512 last 1
+id 36 set x512 last 1
+id 40 set x512 last 8
+id 68 set x512 last 0
+id 194 set x512 last 6
+id 195 set x512 last 5

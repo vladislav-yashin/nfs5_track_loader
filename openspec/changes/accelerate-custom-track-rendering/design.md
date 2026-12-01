@@ -29,3 +29,107 @@ for what the circuit should look like; the mirror is judged on orientation, upda
 geometry leakage. Measurements are machine-specific, so run artifacts stay under
 `.local/references/accelerate-rendering/` and only the headline result is recorded under the change's
 acceptance task.
+
+### The engine's dispatch table is the interception point, not the driver
+
+The engine never owns a graphics device: `THRASH_opendll` (`0x00574FA0`) loads a renderer plug-in by
+name, resolves one `_THRASH_*@n` export per name with `GetProcAddress` and stores each result in the
+36 dwords at `0x006BD910..=0x006BD9B8`. Every renderer call in the game is `call dword ptr
+[0x006BD9XX]`. The owner approved rewriting those dwords in memory as the sanctioned interception
+mechanism, and an import-table hook on the plug-in's own `D3D11CreateDeviceAndSwapChain` as the
+sanctioned device capture. No driver file is replaced, renamed or edited on disk: gate P4 compares the
+driver hash before and after a run, and the implementation never opens it.
+
+Consequences the implementation holds to:
+
+- Only the five entries this milestone draws through are replaced - `setstate@8`, `getstate@4`,
+  `settexture@4`, `drawtrimesh@12`, `drawtristrip@12` - and each replaced value is read back before
+  the write, so the plug-in's own pointer is what every forwarded call reaches.
+- The table is verified against the plug-in's *resolved exports* first. If any overwritten slot does
+  not reproduce the export the engine actually received, nothing is replaced, the reason is logged and
+  acceleration is refused. The loader's file layer, catalogue injection and display names are
+  untouched by that refusal.
+- The table is not contiguous (`0x006BD918`, `0x006BD980`, `0x006BD998`, `0x006BD9A0` and `0x006BD9A4`
+  hold unrelated data), so slots are named explicitly and a write outside
+  `0x006BD910..=0x006BD9B8` is refused rather than attempted.
+- The executable guard (`timestamp 0x393C2E8F`, image size `0x002E3000`) gates all of it: a process
+  that was not verified gets no table write, and the passive smoke test, which runs outside the game,
+  is therefore never allowed to patch anything.
+
+### The vertex layout is the plug-in's own declaration
+
+The 40-byte vertex and `m_U1` at offset 32 were pinned; the internal order of `w`, `diffuse` and
+`specular` was inferred. It is now confirmed against the plug-in's `TlVertex` declaration, which is
+the structure the plug-in `memcpy`s the engine's vertex into:
+
+```text
+m_X @0, m_Y @4, m_Z @8, m_Rhw @12, m_Diffuse @16, m_Specular @20,
+m_U0 @24, m_V0 @28, m_U1 @32, m_V1 @36
+```
+
+The engine's own staging loop copies ten dwords per vertex, which agrees. `m_Rhw` is the reciprocal
+homogeneous `w`; the accelerated vertex shader draws with `w = 1` and never divides, which reaches the
+same clip position the plug-in gets by multiplying through by `1/rhw`.
+
+The colour stream is declared `B8G8R8A8_UNORM`, not `R8G8B8A8_UNORM`. The engine stores `0xAARRGGBB`,
+so little-endian memory is `BB GG RR AA`: reading it as `B8G8R8A8` yields `(r, g, b, a)` in the right
+order with no swizzle, where the `R8G8B8A8` view needs the `.zyxw` swap the plug-in's shader applies.
+
+### Shaders are compiled from the system compiler at run time
+
+There is no `fxc` and no Windows SDK on the build machine (`where fxc` finds nothing, and
+`Windows Kits\10\bin` does not exist), so the bytecode cannot be produced at build time and embedded.
+The accelerated path therefore compiles its two shaders at run time from the system
+`d3dcompiler_47.dll`, loaded on first use, with `D3DCOMPILE_IEEE_STRICTNESS` so the arithmetic is
+reproducible against the CPU reference the headless test compares with. The flag word is
+`D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS` (`0x8000 | 0x2000`); the intermediate
+optimization levels exclude level 3, so nothing further may be added to it. A machine without that DLL
+fails the pipeline creation, logs it, and renders through the plug-in as before - it is not a third
+option but the failure path of the second one.
+
+### What the accelerated path owns, and what it borrows
+
+The accelerated path interrupts the plug-in mid-frame, so it gives back everything it touches:
+
+- saved and restored around every draw: input assembly (layout, vertex buffer and stride, index
+  buffer and format, topology), both shader stages with their constant buffers, the pixel shader's
+  resource and sampler, and the blend state with its factor and mask;
+- borrowed, never changed: the render targets and depth stencil view (so our geometry depth-tests
+  against the plug-in's own depth buffer), the rasterizer state (so culling, scissor and depth bias
+  behave as they do for the plug-in's own draws), and the viewport.
+
+The headless test asserts both halves: every binding comes back, and the render targets are the ones
+that were current.
+
+### Which callers are taken over
+
+Attribution is by return address: the four functions that submit world geometry are the only callers
+whose draws are considered, and the shim reads `[esp]` for that. The ranges are the ones the
+disassembler reports (`0x540CE0..=0x542320`, `0x542330..=0x543ADE`, `0x543AE0..=0x544A16`,
+`0x544A20..=0x545AC7`), and the return addresses of all five documented draw sites land inside them
+with no slack. The decompiled call shape suggested the strip variant passed only a count; the
+disassembly shows both branches push all three arguments before branching, so `drawtristrip@12` is the
+*indexed* strip form and its count is a triangle count whose vertex count is `count + 2`.
+
+Everything else - the platform-layer and sprite draw sites, the front end, the HUD - carries a return
+address outside those ranges and is forwarded untouched.
+
+### The material trace is the offline half of 2.2; its lap is the owner's
+
+Which `setstate` id carries the track blend decision is still open, and this change does not answer it.
+What it adds is the instrumentation that makes the answer measurable: `setstate`/`getstate` are
+traced per id (how often, and the last value), the summary is rewritten every few thousand calls to
+`nfs5_custom_tracks.material.log` next to the executable, and the analyser diffs two summaries and
+names the ids that differ. Two committed fixture summaries - a retail circuit and a custom track -
+exercise the diff offline, so the analyser is verified without a game run. Capturing one real lap in
+the game remains the owner's, and the task stays open until it happens.
+
+### The one-page takeover is bounded by what it can sample
+
+Geometry is taken over only when its current texture is the page the session settled on, and the draw
+needs that page's pixels. The M1 slot scope is the submission path plus `settexture`, so no page
+texture exists yet: the page pixels arrive with `talloc`/`tupdate`, which the plan schedules for M2
+and M3. Until then the takeover recognises its page, logs which handle it settled on, and forwards the
+geometry, so the session renders exactly as it does without acceleration and no pixel can be
+corrupted. This is the reason the in-game half of task 2.4 stays open rather than being claimed: the
+note under the task records what the owner must observe and what has to land before it can be seen.
