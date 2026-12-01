@@ -10,7 +10,8 @@
 - [x] 2.1 Publish the versioned manifest schema and the required resource set, with a portable example package layout under `docs/`; verify the example matches the loader's accepted fields.
 - [x] 2.2 Implement discovery and validation in a headless library with a CLI entry point: schema version, id and name limits, path containment, duplicate identity, required and optional resources.
 - [x] 2.3 Add fixture packages and tests for a valid package, an unsupported schema, a missing required resource, a duplicate id against stock and against another package, a traversal reference and an over-long id or name.
-- [ ] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
+- [x] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
+  - Verified read-only against `nfspu_track_editor` revision `656f6ed3c48d3535b5a34f39287215e8346256e6` (`src/enhanced_export.rs`): schema 1, field names, the 19-character id and name limits, the seven required resources and the optional `cameras` scene match `docs/package-contract.md`.
 
 ## 3. ASI skeleton and catalog injection
 
