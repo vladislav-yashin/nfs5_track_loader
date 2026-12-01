@@ -35,9 +35,11 @@ pub const PIXEL_TARGET: &[u8] = b"ps_4_0\0";
 
 /// `D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS`.
 ///
-/// Strictness is on so the shader's arithmetic is reproducible against the CPU
-/// reference the headless test compares with.
-pub const COMPILE_FLAGS: u32 = 0x8000 | 0x4000;
+/// Level 3 is the only optimization level that may share the flag word with
+/// strictness: 0x4000 would select level 0 and contradict it. Strictness is on
+/// so the shader's arithmetic is reproducible against the CPU reference the
+/// headless test compares with.
+pub const COMPILE_FLAGS: u32 = 0x8000 | 0x2000;
 
 /// Constant buffer shared by both stages.
 ///

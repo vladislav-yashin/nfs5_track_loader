@@ -81,7 +81,9 @@ There is no `fxc` and no Windows SDK on the build machine (`where fxc` finds not
 `Windows Kits\10\bin` does not exist), so the bytecode cannot be produced at build time and embedded.
 The accelerated path therefore compiles its two shaders at run time from the system
 `d3dcompiler_47.dll`, loaded on first use, with `D3DCOMPILE_IEEE_STRICTNESS` so the arithmetic is
-reproducible against the CPU reference the headless test compares with. A machine without that DLL
+reproducible against the CPU reference the headless test compares with. The flag word is
+`D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS` (`0x8000 | 0x2000`); the intermediate
+optimization levels exclude level 3, so nothing further may be added to it. A machine without that DLL
 fails the pipeline creation, logs it, and renders through the plug-in as before - it is not a third
 option but the failure path of the second one.
 

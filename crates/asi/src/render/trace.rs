@@ -335,11 +335,12 @@ impl MaterialTrace {
 mod tests {
     use super::*;
 
-    /// A retail circuit's lap: the blend preset, alpha test and z-write ids are
-    /// driven, and the second UV stage is selected.
+    /// A stand-in for a retail circuit's lap, written by hand: the blend preset,
+    /// alpha test and z-write ids are driven, and the second UV stage is selected.
+    /// Not a capture; the real laps land under `.local/`.
     const RETAIL: &str = include_str!("fixtures/material-retail.txt");
-    /// The same lap on a custom track: one extra material branch and a different
-    /// blend enable.
+    /// The same shape on a custom track: one extra material branch and a
+    /// different blend enable. Also written by hand.
     const CUSTOM: &str = include_str!("fixtures/material-custom.txt");
 
     #[test]

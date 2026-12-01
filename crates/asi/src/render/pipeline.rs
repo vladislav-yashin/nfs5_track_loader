@@ -133,7 +133,7 @@ impl Pipeline {
         let index_buffer = unsafe {
             device.create_buffer(
                 &d3d11::BufferDesc {
-                    byte_width: INDEX_CAPACITY * 4,
+                    byte_width: INDEX_CAPACITY * 2,
                     usage: d3d11::USAGE_DYNAMIC,
                     bind_flags: d3d11::BIND_INDEX_BUFFER,
                     cpu_access_flags: d3d11::CPU_ACCESS_WRITE,
@@ -204,6 +204,19 @@ impl Pipeline {
                 batch.indices.len()
             ));
         }
+        // The buffer holds 16-bit indices, which the 1612-vertex staging bound
+        // always fits; anything larger would be a staging bug, so refuse it
+        // rather than truncate it into a corrupt triangle.
+        if let Some(index) = batch
+            .indices
+            .iter()
+            .find(|index| **index > u32::from(u16::MAX))
+        {
+            return Err(format!(
+                "index {index} of {} does not fit the 16-bit index buffer",
+                batch.indices.len()
+            ));
+        }
 
         unsafe {
             self.upload(batch)?;
@@ -217,7 +230,7 @@ impl Pipeline {
             self.context
                 .ia_set_vertex_buffer(self.vertex_buffer, batch.stride, 0);
             self.context
-                .ia_set_index_buffer(self.index_buffer, d3d11::format::R32_UINT, 0);
+                .ia_set_index_buffer(self.index_buffer, d3d11::format::R16_UINT, 0);
             self.context.ia_set_topology(d3d11::TOPOLOGY_TRIANGLES);
             self.context.vs_set_shader(self.vertex_shader);
             self.context.ps_set_shader(self.pixel_shader);
@@ -248,14 +261,16 @@ impl Pipeline {
         };
         unsafe { self.context.unmap(self.vertex_buffer, 0) };
 
-        let bytes = batch.indices.len() * 4;
         let mapped = unsafe {
             self.context
                 .map(self.index_buffer, 0, d3d11::MAP_WRITE_DISCARD)
         }
         .ok_or("the index buffer could not be mapped")?;
         unsafe {
-            core::ptr::copy_nonoverlapping(batch.indices.as_ptr().cast::<u8>(), mapped.data, bytes)
+            let destination = mapped.data.cast::<u16>();
+            for (offset, index) in batch.indices.iter().enumerate() {
+                destination.add(offset).write(*index as u16);
+            }
         };
         unsafe { self.context.unmap(self.index_buffer, 0) };
         Ok(())
@@ -982,6 +997,16 @@ mod tests {
             "{} indices exceed the {} the buffer holds",
             strip.indices.len(),
             INDEX_CAPACITY
+        );
+        // The buffer holds 16-bit indices: the staging bound is what makes that
+        // safe, so the two numbers are asserted together.
+        assert!(calls::MAX_VERTICES <= usize::from(u16::MAX));
+        assert!(
+            strip
+                .indices
+                .iter()
+                .all(|index| *index <= u32::from(u16::MAX)),
+            "an index of the largest strip does not fit the 16-bit index buffer"
         );
         let single = calls::Batch::from_submission(Topology::Mesh, 1, &bytes[..120], 40, None)
             .expect("one triangle");

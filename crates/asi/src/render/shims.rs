@@ -35,8 +35,10 @@ static ORIGINAL_SET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DRAW_TRIMESH: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DRAW_TRISTRIP: AtomicUsize = AtomicUsize::new(0);
 
-/// Set once the table has been rewritten.
+/// Set once the table rewriting has been attempted, so it happens only once.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+/// How many dispatch entries were actually replaced.
+static REPLACED: AtomicU32 = AtomicU32::new(0);
 /// The texture the engine selected last, as `settexture` was given it.
 static CURRENT_TEXTURE: AtomicU32 = AtomicU32::new(0);
 /// The caller's return address, stored by the naked shims before the tail jump.
@@ -48,6 +50,8 @@ static RETURN_ADDRESS: AtomicUsize = AtomicUsize::new(0);
 static PAGE_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 /// Our pipeline, leaked into a stable address once it exists.
 static PIPELINE: AtomicUsize = AtomicUsize::new(0);
+/// Set when the pipeline could not be created, so it is attempted once.
+static PIPELINE_FAILED: AtomicBool = AtomicBool::new(false);
 /// The page this milestone takes over.
 static PAGE: Shared<Option<calls::PageChoice>> = Shared::new(None);
 /// The material trace, when the configuration asked for one.
@@ -132,6 +136,7 @@ pub unsafe fn install() {
         ),
     ];
 
+    let mut replaced = 0_u32;
     for (address, replacement, original, name) in replacements {
         // The table lives inside the verified image; refuse anything outside the
         // range the guard covers rather than writing to a stale address.
@@ -151,17 +156,25 @@ pub unsafe fn install() {
         original.store(current, Ordering::SeqCst);
         // The table is engine data in the verified image, not code.
         unsafe { patch::write_u32(address, replacement as u32) };
+        replaced += 1;
         log::info(format!(
             "dispatch entry {name} at {address:#010X} now points at {replacement:#010X} \
              (plug-in entry {current:#010X})"
         ));
     }
+    // Every slot was refused: nothing is shimmed, so the mode must not claim a
+    // patchable table on the strength of this call alone.
+    if replaced == 0 {
+        log::error("acceleration is refused: no dispatch entry could be replaced");
+        return;
+    }
+    REPLACED.store(replaced, Ordering::SeqCst);
 }
 
-/// `true` when the table was rewritten.
+/// `true` when at least one dispatch entry was actually replaced.
 #[must_use]
 pub fn is_installed() -> bool {
-    INSTALLED.load(Ordering::SeqCst)
+    REPLACED.load(Ordering::SeqCst) != 0
 }
 
 /// Turns on the material trace for this session.
@@ -430,12 +443,18 @@ fn ensure_pipeline() -> bool {
     if PIPELINE.load(Ordering::SeqCst) != 0 {
         return true;
     }
+    // A pipeline that cannot be built stays unbuilt: the failure is reported
+    // once and no later submission retries it or logs again.
+    if PIPELINE_FAILED.load(Ordering::SeqCst) {
+        return false;
+    }
     let Some((device, context)) = capture::captured() else {
         return false;
     };
     let pipeline = match unsafe { Pipeline::new(device, context) } {
         Ok(pipeline) => pipeline,
         Err(error) => {
+            PIPELINE_FAILED.store(true, Ordering::SeqCst);
             log::error(format!(
                 "the accelerated pipeline could not be created ({error}); \
                  acceleration stays off for this session"
