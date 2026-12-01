@@ -17,14 +17,19 @@
 #![cfg(all(windows, target_arch = "x86"))]
 
 use core::cell::UnsafeCell;
-use core::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::log;
 use crate::patch;
+use crate::render::batch::{Batcher, Bucket, Key};
 use crate::render::calls::{self, Topology};
-use crate::render::pipeline::Pipeline;
-use crate::render::trace::MaterialTrace;
+use crate::render::d3d11::Com;
+use crate::render::frame::{Clip, Frame};
+use crate::render::page::{Class, PageTable};
+use crate::render::pipeline::{Draw, Pipeline};
+use crate::render::trace::{self, MaterialTrace};
 use crate::render::vertex::{self, Settings};
 use crate::render::{capture, slots};
 
@@ -34,6 +39,14 @@ static ORIGINAL_GET_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_SET_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DRAW_TRIMESH: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DRAW_TRISTRIP: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_SET_VIDEO_MODE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_WINDOW: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_CLIP: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_TALLOC: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_TUPDATE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_TFREE: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_PAGE_FLIP: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_CLEAR_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 /// Set once the table rewriting has been attempted, so it happens only once.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -46,29 +59,75 @@ static CURRENT_TEXTURE: AtomicU32 = AtomicU32::new(0);
 /// The engine calls the renderer from one thread, so the value is read by the
 /// handler the same call jumped to, before another draw can overwrite it.
 static RETURN_ADDRESS: AtomicUsize = AtomicUsize::new(0);
-/// The texture the engine selected before the accelerated draw started.
-static PAGE_TEXTURE: AtomicUsize = AtomicUsize::new(0);
 /// Our pipeline, leaked into a stable address once it exists.
 static PIPELINE: AtomicUsize = AtomicUsize::new(0);
 /// Set when the pipeline could not be created, so it is attempted once.
 static PIPELINE_FAILED: AtomicBool = AtomicBool::new(false);
 /// The page this milestone takes over.
 static PAGE: Shared<Option<calls::PageChoice>> = Shared::new(None);
+/// The logical frame the engine draws, from its own `window`/`setvideomode`/`clip`.
+static FRAME: Shared<Frame> = Shared::new(Frame::EMPTY);
+/// The texture pages the engine allocated and uploaded.
+static PAGES: Shared<Option<PageTable>> = Shared::new(None);
+/// Our own texture and view per page handle, built from the uploaded pixels.
+static TEXTURES: Shared<Option<HashMap<u32, PageTexture>>> = Shared::new(None);
+/// The buckets of the frame being assembled.
+static BATCHER: Shared<Option<Batcher>> = Shared::new(None);
 /// The material trace, when the configuration asked for one.
 static TRACE: Shared<Option<MaterialTrace>> = Shared::new(None);
 /// Name of the trace summary next to the executable.
 pub const TRACE_FILE: &str = "nfs5_custom_tracks.material.log";
-/// How many recorded calls pass between two writes of the summary.
-const TRACE_INTERVAL: u64 = 4096;
+/// How many recorded calls pass between two flushes of the summary.
+const TRACE_CALL_INTERVAL: u64 = 4096;
+/// How long the summary may lag behind the traffic before it is written anyway.
+const TRACE_FLUSH_INTERVAL: Duration = Duration::from_millis(1000);
+/// How long a gap in the traffic separates two race sessions.
+const TRACE_SESSION_GAP: Duration = Duration::from_secs(8);
+/// Which argument of the upload was last reported as holding the pixels.
+static UPLOAD_ARGUMENT_CHOICE: AtomicU32 = AtomicU32::new(0);
+/// Set once a submission naming an unreadable span has been reported.
+static UNREADABLE_SUBMISSION_REPORTED: AtomicBool = AtomicBool::new(false);
+/// Set once an upload with no readable argument has been reported.
+static UPLOAD_UNREADABLE_REPORTED: AtomicBool = AtomicBool::new(false);
+/// The upload.s pixel buffer was its second argument.
+const SECOND_ARGUMENT: u32 = 1;
+/// The upload.s pixel buffer was its third argument.
+const THIRD_ARGUMENT: u32 = 2;
 /// Set once a failed write has been reported.
 static TRACE_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 /// Set once the taken-over page has been logged.
 static PAGE_REPORTED: AtomicBool = AtomicBool::new(false);
+/// The clock the flushes are measured against.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// When the summary was last written, in milliseconds since `STARTED`.
+static TRACE_WRITTEN_AT: AtomicU64 = AtomicU64::new(0);
+/// When a trace call was last recorded, in milliseconds since `STARTED`.
+static TRACE_CALLED_AT: AtomicU64 = AtomicU64::new(0);
+/// When the frame statistics were last logged.
+static STATS_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
+/// Set when a second `THRASH_opendll` or a video-mode change invalidated the
+/// device objects, so the next draw rebuilds them.
+static STALE: AtomicBool = AtomicBool::new(true);
 
 type SetStateFn = unsafe extern "system" fn(u32, u32);
 type GetStateFn = unsafe extern "system" fn(u32) -> u32;
 type SetTextureFn = unsafe extern "system" fn(u32);
 type DrawFn = unsafe extern "system" fn(i32, *const u8, *const i32);
+type SetVideoModeFn = unsafe extern "system" fn(i32, i32, i32) -> i32;
+type WindowFn = unsafe extern "system" fn(u32) -> i32;
+type ClipFn = unsafe extern "system" fn(i32, i32, i32, i32) -> i32;
+type TallocFn = unsafe extern "system" fn(i32, i32, i32, i32, i32) -> u32;
+type TupdateFn = unsafe extern "system" fn(u32, *const u8, u32) -> i32;
+type TfreeFn = unsafe extern "system" fn(u32) -> i32;
+type PageFlipFn = unsafe extern "system" fn() -> i32;
+type ClearWindowFn = unsafe extern "system" fn() -> i32;
+
+/// Our own texture for one page handle, and the view that samples it.
+#[derive(Debug, Clone, Copy)]
+struct PageTexture {
+    texture: Com,
+    view: Com,
+}
 
 /// A cell the render thread owns.
 ///
@@ -94,16 +153,94 @@ impl<T> Shared<T> {
     }
 }
 
-/// Replaces the five entries, reading each current value first.
+/// Prepares the state the shims keep: the page table, our textures and the
+/// batcher.
 ///
 /// # Safety
 ///
-/// Must be called once, after the table verified against the plug-in's exports.
-pub unsafe fn install() {
-    if INSTALLED.swap(true, Ordering::SeqCst) {
-        return;
+/// Only the render thread may call this, and only before any of the entries below
+/// is reached.
+unsafe fn prepare() {
+    let _ = unsafe { PAGES.get() }.get_or_insert_with(PageTable::new);
+    let _ = unsafe { TEXTURES.get() }.get_or_insert_with(HashMap::new);
+    let _ = unsafe { BATCHER.get() }.get_or_insert_with(new_batcher);
+}
+
+/// Why one dispatch entry is not replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The address is outside the table the guard covers.
+    OutsideTheTable,
+    /// The entry holds nothing.
+    Empty,
+    /// The entry does not hold the export the loaded plug-in resolves for it.
+    NotTheExport { found: u32, expected: Option<u32> },
+}
+
+impl Refusal {
+    /// One log clause, naming the entry that caused it.
+    fn reason(self) -> String {
+        match self {
+            Self::OutsideTheTable => "it is outside the dispatch table".to_owned(),
+            Self::Empty => "it is empty in the dispatch table".to_owned(),
+            Self::NotTheExport { found, expected } => {
+                let expected = expected.map_or_else(
+                    || "no such export".to_owned(),
+                    |value| format!("{value:#010X}"),
+                );
+                format!("it holds {found:#010X} where the plug-in exports {expected}")
+            }
+        }
     }
-    let replacements: [(usize, usize, &AtomicUsize, &str); 5] = [
+}
+
+/// Whether one table entry may be replaced.
+///
+/// The entry has to be inside the table, non-empty, and hold the export the
+/// plug-in currently resolves for that name. The last condition is what makes a
+/// second install safe: `THRASH_opendll` refills the table with the raw exports
+/// of the module it just loaded, so a stale comparison against a previous load
+/// would rewrite an entry that no longer means what we think it means.
+fn may_replace(address: usize, current: u32, expected: Option<u32>) -> Result<(), Refusal> {
+    if !(slots::BASE..=slots::END).contains(&address) {
+        return Err(Refusal::OutsideTheTable);
+    }
+    if current == 0 {
+        return Err(Refusal::Empty);
+    }
+    match expected {
+        Some(expected) if expected == current => Ok(()),
+        // A plug-in that does not resolve the name at all is not this build's
+        // interface; refusing is the only honest answer.
+        None => Err(Refusal::NotTheExport {
+            found: current,
+            expected: None,
+        }),
+        Some(expected) => Err(Refusal::NotTheExport {
+            found: current,
+            expected: Some(expected),
+        }),
+    }
+}
+
+/// Replaces the entries this build draws through, reading each current value
+/// first.
+///
+/// `resolve` returns the address the plug-in that is loaded *now* exports for a
+/// name, so every entry is checked against the current load. The write is
+/// repeatable for that reason: `THRASH_opendll` refilling the table with raw
+/// exports is repaired by calling this again, which is what the driver does when
+/// it sees the plug-in loaded a second time.
+///
+/// # Safety
+///
+/// Must be called on the render thread, after the table verified against the
+/// plug-in's exports.
+pub unsafe fn install(resolve: impl Fn(&str) -> Option<u32>) -> bool {
+    if !INSTALLED.swap(true, Ordering::SeqCst) {
+        unsafe { prepare() };
+    }
+    let replacements: [(usize, usize, &AtomicUsize, &str); 13] = [
         (
             slots::SET_STATE,
             set_state as *const () as usize,
@@ -134,26 +271,71 @@ pub unsafe fn install() {
             &ORIGINAL_DRAW_TRISTRIP,
             "drawtristrip",
         ),
+        (
+            slots::SET_VIDEO_MODE,
+            set_video_mode as *const () as usize,
+            &ORIGINAL_SET_VIDEO_MODE,
+            "setvideomode",
+        ),
+        (
+            slots::WINDOW,
+            window as *const () as usize,
+            &ORIGINAL_WINDOW,
+            "window",
+        ),
+        (
+            slots::CLIP,
+            clip as *const () as usize,
+            &ORIGINAL_CLIP,
+            "clip",
+        ),
+        (
+            slots::TALLOC,
+            talloc as *const () as usize,
+            &ORIGINAL_TALLOC,
+            "talloc",
+        ),
+        (
+            slots::TUPDATE,
+            tupdate as *const () as usize,
+            &ORIGINAL_TUPDATE,
+            "tupdate",
+        ),
+        (
+            slots::TFREE,
+            tfree as *const () as usize,
+            &ORIGINAL_TFREE,
+            "tfree",
+        ),
+        (
+            slots::PAGE_FLIP,
+            page_flip as *const () as usize,
+            &ORIGINAL_PAGE_FLIP,
+            "pageflip",
+        ),
+        (
+            slots::CLEAR_WINDOW,
+            clear_window as *const () as usize,
+            &ORIGINAL_CLEAR_WINDOW,
+            "clearwindow",
+        ),
     ];
 
     let mut replaced = 0_u32;
     for (address, replacement, original, name) in replacements {
-        // The table lives inside the verified image; refuse anything outside the
-        // range the guard covers rather than writing to a stale address.
-        if !(slots::BASE..=slots::END).contains(&address) {
+        let current = unsafe { patch::read_u32(address) };
+        let expected = slots::SLOTS
+            .iter()
+            .find(|slot| slot.address == address)
+            .and_then(|slot| resolve(&slot.export()));
+        if let Err(refusal) = may_replace(address, current, expected) {
             log::error(format!(
-                "{name} is at {address:#010X}, outside the dispatch table; not replaced"
+                "{name} at {address:#010X} is not replaced: {}",
+                refusal.reason()
             ));
             continue;
         }
-        let current = unsafe { patch::read_u32(address) } as usize;
-        if current == 0 {
-            log::error(format!(
-                "{name} is empty in the dispatch table; not replaced"
-            ));
-            continue;
-        }
-        original.store(current, Ordering::SeqCst);
+        original.store(current as usize, Ordering::SeqCst);
         // The table is engine data in the verified image, not code.
         unsafe { patch::write_u32(address, replacement as u32) };
         replaced += 1;
@@ -166,9 +348,11 @@ pub unsafe fn install() {
     // patchable table on the strength of this call alone.
     if replaced == 0 {
         log::error("acceleration is refused: no dispatch entry could be replaced");
-        return;
+        REPLACED.store(0, Ordering::SeqCst);
+        return false;
     }
     REPLACED.store(replaced, Ordering::SeqCst);
+    true
 }
 
 /// `true` when at least one dispatch entry was actually replaced.
@@ -185,7 +369,18 @@ pub fn enable_trace() {
     }
 }
 
-/// The material trace, if it is running.
+/// Milliseconds since the accelerated path started, or zero before it did.
+fn now_ms() -> u64 {
+    let started = STARTED.get_or_init(Instant::now);
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Writes the material summary where the game can find it.
+///
+/// The game directory is the natural place - the trace belongs next to the
+/// session log - but it is often read-only or inside a protected folder, so a
+/// failed write falls back to the temporary directory and, if that fails too, is
+/// reported once and given up. Rendering never notices either way.
 ///
 /// # Safety
 ///
@@ -194,24 +389,71 @@ pub unsafe fn write_trace() {
     let Some(trace) = unsafe { TRACE.get() }.as_ref() else {
         return;
     };
-    let Some(root) = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
-    else {
-        return;
-    };
-    let path = root.join(TRACE_FILE);
-    let snapshot = trace.snapshot();
-    let mut text = String::from(
-        "; material state summary, written continuously while MaterialTrace = 1\n\
-         ; copy this file out of one reference lap and diff it against another circuit\n",
-    );
-    text.push_str(&snapshot.render());
-    if std::fs::write(&path, text).is_err() && !TRACE_WRITE_FAILED.swap(true, Ordering::SeqCst) {
-        log::warn(format!(
-            "the material trace could not be written to '{}'",
+    let text = trace.render_all();
+    let mut failure: Option<(std::path::PathBuf, std::io::Error)> = None;
+    for directory in trace_directories() {
+        let path = directory.join(TRACE_FILE);
+        match trace::write_summary(&path, &text) {
+            Ok(()) => {
+                TRACE_WRITTEN_AT.store(now_ms(), Ordering::SeqCst);
+                return;
+            }
+            Err(error) => failure = Some((path, error)),
+        }
+    }
+    TRACE_WRITTEN_AT.store(now_ms(), Ordering::SeqCst);
+    if let Some((path, error)) = failure
+        && !TRACE_WRITE_FAILED.swap(true, Ordering::SeqCst)
+    {
+        log::error(format!(
+            "the material trace could not be written to '{}' ({error}); the lap still renders, \
+             but its summary is lost",
             path.display()
         ));
+    }
+}
+
+/// The directories the summary is tried in, in order.
+fn trace_directories() -> Vec<std::path::PathBuf> {
+    let mut directories = Vec::with_capacity(2);
+    if let Some(root) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+    {
+        directories.push(root);
+    }
+    let temporary = std::env::temp_dir();
+    if !directories.contains(&temporary) {
+        directories.push(temporary);
+    }
+    directories
+}
+
+/// Flushes the summary when the schedule says so.
+///
+/// The schedule is a second of wall clock, not a call count alone: a race of a
+/// few thousand material calls would otherwise keep the whole lap in memory until
+/// the process ended, which is exactly the case a play-and-quit session hits.
+///
+/// `calls` is the traffic counter when a material call drove this, and `None` from
+/// the frame boundary, where only the clock may decide: a page flip happens sixty
+/// times a second, and rewriting the whole file that often would cost more than
+/// the trace is worth.
+unsafe fn flush_trace_if_due(calls: Option<u64>) {
+    if unsafe { TRACE.get() }.is_none() {
+        return;
+    }
+    let now = now_ms();
+    let last_call = TRACE_CALLED_AT.swap(now, Ordering::SeqCst);
+    // A gap in the traffic is the menu between two races.
+    let idle = now.saturating_sub(last_call) >= TRACE_SESSION_GAP.as_millis() as u64;
+    if idle && let Some(trace) = unsafe { TRACE.get() }.as_mut() {
+        trace.finish_session();
+    }
+    let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
+    let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
+    if by_calls || elapsed >= TRACE_FLUSH_INTERVAL.as_millis() as u64 {
+        unsafe { write_trace() };
     }
 }
 
@@ -230,14 +472,13 @@ pub fn chosen_page() -> Option<u32> {
 
 /// `setstate@8`, observed and forwarded.
 unsafe extern "system" fn set_state(id: u32, value: u32) {
-    if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
+    let calls = if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
         trace.set(id, value);
-        // The summary is rewritten every few thousand calls, which keeps the file
-        // current during a lap without writing once per call.
-        if trace.calls() % TRACE_INTERVAL == 0 {
-            unsafe { write_trace() };
-        }
-    }
+        trace.calls()
+    } else {
+        0
+    };
+    unsafe { flush_trace_if_due(Some(calls)) };
     let original = ORIGINAL_SET_STATE.load(Ordering::SeqCst);
     if original != 0 {
         let call: SetStateFn = unsafe { core::mem::transmute(original) };
@@ -254,10 +495,246 @@ unsafe extern "system" fn get_state(id: u32) -> u32 {
         let call: GetStateFn = unsafe { core::mem::transmute(original) };
         unsafe { call(id) }
     };
-    if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
+    let calls = if let Some(trace) = unsafe { TRACE.get() }.as_mut() {
         trace.get(id, value);
-    }
+        trace.calls()
+    } else {
+        0
+    };
+    unsafe { flush_trace_if_due(Some(calls)) };
     value
+}
+
+/// `setvideomode@12`, observed and forwarded.
+///
+/// This is where the logical frame comes from: the plug-in stretches this frame
+/// over the whole render target, so every absorbed vertex is mapped through it.
+unsafe extern "system" fn set_video_mode(width: i32, height: i32, bits: i32) -> i32 {
+    let original = ORIGINAL_SET_VIDEO_MODE.load(Ordering::SeqCst);
+    let result = if original == 0 {
+        0
+    } else {
+        let call: SetVideoModeFn = unsafe { core::mem::transmute(original) };
+        unsafe { call(width, height, bits) }
+    };
+    let width = u32::try_from(width).unwrap_or(0);
+    let height = u32::try_from(height).unwrap_or(0);
+    let frame = unsafe { FRAME.get() };
+    if width > 0 && height > 0 && frame.observe_video_mode(width, height) {
+        log::info(format!(
+            "{}: absorbed vertices map through the engine's frame, not through the render target",
+            frame.report()
+        ));
+        // A new video mode replaces the device objects; the next draw rebuilds
+        // them against whatever device is current then.
+        unsafe { invalidate() };
+    }
+    result
+}
+
+/// `window@4`, observed and forwarded.
+unsafe extern "system" fn window(handle: u32) -> i32 {
+    unsafe { FRAME.get() }.observe_window(handle as usize);
+    let original = ORIGINAL_WINDOW.load(Ordering::SeqCst);
+    if original == 0 {
+        return 0;
+    }
+    let call: WindowFn = unsafe { core::mem::transmute(original) };
+    unsafe { call(handle) }
+}
+
+/// `clip@16`, observed and forwarded.
+///
+/// The rectangle is in logical coordinates, which is the second source for the
+/// frame size and the key that tells the two views apart in a batched frame.
+unsafe extern "system" fn clip(left: i32, top: i32, right: i32, bottom: i32) -> i32 {
+    // A clip change is a new pass: the recorded mirror session clips a 720x252
+    // rectangle at (918, 0) inside the same frame, so geometry held from the
+    // previous clip would be drawn under this pass's viewport and land in the
+    // mirror. Whatever is pending belongs to the pass that is ending.
+    unsafe { flush_frame("clip change") };
+    unsafe { FRAME.get() }.observe_clip(Clip::new(left, top, right, bottom));
+    let original = ORIGINAL_CLIP.load(Ordering::SeqCst);
+    if original == 0 {
+        return 0;
+    }
+    let call: ClipFn = unsafe { core::mem::transmute(original) };
+    unsafe { call(left, top, right, bottom) }
+}
+
+/// `talloc@20`, observed and forwarded.
+unsafe extern "system" fn talloc(
+    width: i32,
+    height: i32,
+    format: i32,
+    first: i32,
+    second: i32,
+) -> u32 {
+    let original = ORIGINAL_TALLOC.load(Ordering::SeqCst);
+    if original == 0 {
+        return 0;
+    }
+    let call: TallocFn = unsafe { core::mem::transmute(original) };
+    let handle = unsafe { call(width, height, format, first, second) };
+    if handle != 0
+        && let Some(pages) = unsafe { PAGES.get() }.as_mut()
+        && let Some(meta) = pages.allocate(
+            handle,
+            u32::try_from(width).unwrap_or(0),
+            u32::try_from(height).unwrap_or(0),
+            u32::try_from(format).unwrap_or(0),
+        )
+    {
+        log::info(format!(
+            "page {handle} allocated: {}x{}, format {:#04X}; {} page(s) known",
+            meta.width,
+            meta.height,
+            meta.format,
+            pages.len()
+        ));
+    }
+    handle
+}
+
+/// `tupdate@12`, observed and forwarded.
+unsafe extern "system" fn tupdate(handle: u32, first: u32, second: u32) -> i32 {
+    let original = ORIGINAL_TUPDATE.load(Ordering::SeqCst);
+    let result = if original == 0 {
+        0
+    } else {
+        let call: TupdateFn = unsafe { core::mem::transmute(original) };
+        unsafe { call(handle, first as *const u8, second) }
+    };
+    let Some(pixels) = (unsafe { pixel_argument(handle, first, second) }) else {
+        return result;
+    };
+    let mut settled = None;
+    if let Some(pages) = unsafe { PAGES.get() }.as_mut()
+        && let Some(meta) = pages.get(handle).map(|page| page.meta())
+    {
+        let pixels = unsafe { core::slice::from_raw_parts(pixels, meta.bytes()) };
+        if pages.upload(handle, pixels) {
+            settled = pages.get(handle).and_then(|page| {
+                page.classification()
+                    .map(|class| (class, meta, page.uploads()))
+            });
+        }
+    }
+    if let Some((class, meta, uploads)) = settled {
+        // The page's pixels changed, so our own copy of them is stale.
+        unsafe { forget_texture(handle) };
+        log::info(format!(
+            "page {handle} ({}x{}) classified {} after {uploads} upload(s): the histogram \
+             decides the blend state, not a material record",
+            meta.width,
+            meta.height,
+            class.word()
+        ));
+    }
+    result
+}
+
+/// Picks the argument of `tupdate@12` that carries the pixels, and refuses to
+/// read anything that is not committed memory.
+///
+/// The upload's argument order has not been established from the disassembly:
+/// `DIS/` is not in the local reference checkout, so the shape of the call is
+/// unverified. Dereferencing the wrong argument would not corrupt a picture, it
+/// would take the game down, so the argument is chosen by asking the operating
+/// system whether the range is readable for the page's size. Both candidate
+/// arguments are offered, the first that answers is used, and the choice is
+/// logged once so a recorded session settles the question.
+///
+/// # Safety
+///
+/// Only the render thread may call this, with the arguments the engine passed.
+unsafe fn pixel_argument(handle: u32, first: u32, second: u32) -> Option<*const u8> {
+    let bytes = unsafe { PAGES.get() }
+        .as_ref()?
+        .get(handle)
+        .map(|page| page.meta().bytes())?;
+    if bytes == 0 {
+        return None;
+    }
+    // The declaration is unverified, so both candidates are offered. The labels
+    // follow the C signature `tupdate( handle, second, third )`.
+    for (label, value) in [("second", first), ("third", second)] {
+        let pointer = value as usize;
+        // A small integer is a level, a stride or a format, never a buffer.
+        if pointer < MINIMUM_UPLOAD_POINTER {
+            continue;
+        }
+        if crate::iat::is_readable(pointer, bytes) {
+            // Reported whenever the choice changes rather than once, so a page
+            // that first failed the probe still says which argument worked.
+            let choice = match label {
+                "second" => SECOND_ARGUMENT,
+                _ => THIRD_ARGUMENT,
+            };
+            if UPLOAD_ARGUMENT_CHOICE.swap(choice, Ordering::SeqCst) != choice {
+                log::info(format!(
+                    "page {handle}: the upload's pixel buffer is its {label} argument at \
+                     {pointer:#010X} ({bytes} bytes); the argument order of tupdate@12 is \
+                     recorded as an open question until the disassembly confirms it"
+                ));
+            }
+            return Some(pointer as *const u8);
+        }
+    }
+    if !UPLOAD_UNREADABLE_REPORTED.swap(true, Ordering::SeqCst) {
+        log::warn(format!(
+            "page {handle}: neither argument of the upload is a readable buffer of {bytes} \
+             bytes, so the page pixels are not captured; geometry on it is forwarded"
+        ));
+    }
+    None
+}
+
+/// Below this address, an argument is a number rather than a buffer.
+const MINIMUM_UPLOAD_POINTER: usize = 0x1_0000;
+
+/// `tfree@4`, observed and forwarded.
+unsafe extern "system" fn tfree(handle: u32) -> i32 {
+    if let Some(pages) = unsafe { PAGES.get() }.as_mut() {
+        pages.free(handle);
+    }
+    unsafe { forget_texture(handle) };
+    let original = ORIGINAL_TFREE.load(Ordering::SeqCst);
+    if original == 0 {
+        return 0;
+    }
+    let call: TfreeFn = unsafe { core::mem::transmute(original) };
+    unsafe { call(handle) }
+}
+
+/// `pageflip@0`, observed and forwarded.
+///
+/// The frame boundary: whatever the batcher is still holding belongs to this
+/// frame, so it is drawn now, and the counters are reported on the same clock.
+unsafe extern "system" fn page_flip() -> i32 {
+    unsafe { flush_frame("pageflip") };
+    unsafe { flush_trace_if_due(None) };
+    unsafe { report_stats() };
+    let original = ORIGINAL_PAGE_FLIP.load(Ordering::SeqCst);
+    if original == 0 {
+        return 0;
+    }
+    let call: PageFlipFn = unsafe { core::mem::transmute(original) };
+    unsafe { call() }
+}
+
+/// `clearwindow@0`, observed and forwarded.
+///
+/// The back buffer is cleared, so pending geometry belongs to the frame being
+/// closed and has to be drawn before the clear.
+unsafe extern "system" fn clear_window() -> i32 {
+    unsafe { flush_frame("clearwindow") };
+    let original = ORIGINAL_CLEAR_WINDOW.load(Ordering::SeqCst);
+    if original == 0 {
+        return 0;
+    }
+    let call: ClearWindowFn = unsafe { core::mem::transmute(original) };
+    unsafe { call() }
 }
 
 /// `settexture@4`, observed and forwarded.
@@ -338,6 +815,11 @@ unsafe extern "system" fn strip_handler(count: i32, vertices: *const u8, indices
 
 /// Draws one submission ourselves when it belongs to the accelerated page.
 ///
+/// The submission is not drawn here: it joins the bucket for its page, blend
+/// class and clip rectangle, and the buckets that are thereby complete are drawn
+/// in submission order. That is what turns a frame of hundreds of submissions
+/// into a handful of draws without reordering anything.
+///
 /// # Safety
 ///
 /// The pointers must be the ones the engine passed to the replaced entry.
@@ -370,7 +852,7 @@ unsafe fn absorb(
         ));
     }
 
-    let Some(page_texture) = page_texture() else {
+    let Some(texture) = (unsafe { page_texture(texture) }) else {
         return false;
     };
     if !ensure_pipeline() {
@@ -393,8 +875,25 @@ unsafe fn absorb(
     if referenced == 0 || referenced > calls::MAX_VERTICES {
         return false;
     }
-    let vertex_bytes =
-        unsafe { core::slice::from_raw_parts(vertices, calls::MAX_VERTICES * stride as usize) };
+    // The engine's pointers are only trusted once the operating system says the
+    // spans are readable: a wrong count or a stale staging pointer would
+    // otherwise become an out-of-bounds read in the middle of the render thread.
+    let vertex_span = calls::MAX_VERTICES * stride as usize;
+    if !crate::iat::is_readable(vertices as usize, vertex_span)
+        || (!indices.is_null()
+            && !crate::iat::is_readable(indices as usize, referenced * core::mem::size_of::<i32>()))
+    {
+        if !UNREADABLE_SUBMISSION_REPORTED.swap(true, Ordering::SeqCst) {
+            log::warn(format!(
+                "{}: a submission of {count} names a span that is not readable; it is forwarded \
+                 rather than read",
+                caller.name
+            ));
+        }
+        unsafe { note_forwarded(topology, count) };
+        return false;
+    }
+    let vertex_bytes = unsafe { core::slice::from_raw_parts(vertices, vertex_span) };
     let index_slice = if indices.is_null() {
         None
     } else {
@@ -411,35 +910,142 @@ unsafe fn absorb(
                         rejection.reason()
                     ));
                 }
+                unsafe { note_forwarded(topology, count) };
                 return false;
             }
         };
 
-    let Some(settings) = settings() else {
+    let key = Key {
+        page: texture.handle,
+        class: texture.class,
+        clip: current_clip(),
+    };
+    // One line per submission, behind the material trace switch: it is what tells
+    // a recorded lap whether the engine interleaves pages within a frame, which is
+    // the question the batching policy turns on.
+    if unsafe { TRACE.get() }.is_some() && log::trace_enabled() {
+        log::trace(format!(
+            "submission page {} as {} from {}: {} triangle(s), clip [{}, {}, {}, {}]",
+            key.page,
+            key.class.word(),
+            caller.name,
+            batch.triangles(),
+            key.clip[0],
+            key.clip[1],
+            key.clip[2],
+            key.clip[3]
+        ));
+    }
+    let Some(batcher) = unsafe { BATCHER.get() }.as_mut() else {
         return false;
     };
-    match unsafe { pipeline.draw(&batch, &settings, page_texture) } {
-        Ok(()) => {
-            if log::trace_enabled() {
-                log::trace(format!(
-                    "absorbed {} triangle(s) of {} on page {texture}",
-                    batch.triangles(),
-                    caller.name
-                ));
-            }
-            true
-        }
-        Err(error) => {
-            log::warn(format!(
-                "the accelerated draw failed ({error}); the submission is forwarded instead"
-            ));
-            false
-        }
+    let accepted = batcher.push(key, &batch);
+    if accepted.stored_triangles == 0 {
+        unsafe { note_forwarded(topology, count) };
+        return false;
+    }
+    if let Err(error) = unsafe { draw_buckets(pipeline, &accepted.ready) } {
+        log::error(format!(
+            "the accelerated draw failed ({error}); acceleration is off for this session and \
+             the submission is forwarded"
+        ));
+        PIPELINE_FAILED.store(true, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Counts a submission that the plug-in draws itself.
+unsafe fn note_forwarded(topology: Topology, count: i32) {
+    if let Some(batcher) = unsafe { BATCHER.get() }.as_mut() {
+        batcher.note_forwarded(topology.vertex_count(count) / 3);
     }
 }
 
-/// Creates the pipeline once, on the captured device.
+/// The clip rectangle in force, as four integers, or a zero rectangle.
+fn current_clip() -> [i32; 4] {
+    // SAFETY: only the render thread touches the frame state.
+    match unsafe { FRAME.get() }.clip() {
+        Some(clip) => [clip.left, clip.top, clip.right, clip.bottom],
+        None => [0; 4],
+    }
+}
+
+/// Draws a set of buckets, releasing the ones that can no longer be joined.
+///
+/// # Safety
+///
+/// Only the render thread may call this, with the driver's targets current.
+unsafe fn draw_buckets(pipeline: &Pipeline, buckets: &[Bucket]) -> Result<(), String> {
+    if buckets.is_empty() {
+        return Ok(());
+    }
+    let Some(settings) = settings() else {
+        return Err("the logical frame size is not known yet".to_owned());
+    };
+    let mut draws = Vec::with_capacity(buckets.len());
+    for bucket in buckets {
+        let Some(page) = (unsafe { page_texture(bucket.key().page) }) else {
+            return Err(format!("page {} has no texture of ours", bucket.key().page));
+        };
+        draws.push(Draw {
+            page: page.view,
+            bucket,
+        });
+    }
+    unsafe { pipeline.draw_all(&draws, &settings) }
+}
+
+/// Draws whatever the batcher is still holding.
+///
+/// # Safety
+///
+/// Only the render thread may call this, with the driver's targets current.
+unsafe fn flush_pending(reason: &str) -> bool {
+    let Some(batcher) = unsafe { BATCHER.get() }.as_mut() else {
+        return true;
+    };
+    let buckets = batcher.flush();
+    if buckets.is_empty() {
+        return true;
+    }
+    let Some(pipeline) = pipeline() else {
+        return true;
+    };
+    if let Err(error) = unsafe { draw_buckets(pipeline, &buckets) } {
+        log::warn(format!(
+            "{reason}: the pending {} bucket(s) could not be drawn ({error})",
+            buckets.len()
+        ));
+        return false;
+    }
+    true
+}
+
+/// Ends the frame: draws the held buckets and reports the counters.
+///
+/// # Safety
+///
+/// Only the render thread may call this, with the driver's targets current.
+unsafe fn flush_frame(reason: &str) {
+    unsafe { flush_pending(reason) };
+}
+
+/// The pipeline, once it exists.
+fn pipeline() -> Option<&'static Pipeline> {
+    let pipeline = PIPELINE.load(Ordering::SeqCst);
+    if pipeline == 0 {
+        return None;
+    }
+    Some(unsafe { &*(pipeline as *const Pipeline) })
+}
+
+/// Creates the pipeline once, on the captured device, and again after the device
+/// was replaced.
 fn ensure_pipeline() -> bool {
+    if STALE.swap(false, Ordering::SeqCst) {
+        unsafe { release_pipeline() };
+    }
     if PIPELINE.load(Ordering::SeqCst) != 0 {
         return true;
     }
@@ -472,7 +1078,75 @@ fn ensure_pipeline() -> bool {
     true
 }
 
+/// Drops the device objects, the page textures and the frame state built on a
+/// device that is about to be replaced.
+///
+/// # Safety
+///
+/// Only the render thread may call this; nothing drawn afterwards may still refer
+/// to the released objects.
+unsafe fn release_pipeline() {
+    unsafe { flush_pending("device change") };
+    let pipeline = PIPELINE.swap(0, Ordering::SeqCst);
+    if pipeline != 0 {
+        let pipeline = unsafe { Box::from_raw(pipeline as *mut Pipeline) };
+        unsafe { pipeline.release() };
+        log::info("accelerated pipeline released: the device it was built on is being replaced");
+    }
+    PIPELINE_FAILED.store(false, Ordering::SeqCst);
+    unsafe { drop_textures() };
+    if let Some(pages) = unsafe { PAGES.get() }.as_mut() {
+        pages.clear();
+    }
+    if let Some(batcher) = unsafe { BATCHER.get() }.as_mut() {
+        *batcher = new_batcher();
+    }
+}
+
+/// Marks the device objects stale: the next submission rebuilds them.
+///
+/// # Safety
+///
+/// Only the render thread may call this.
+pub unsafe fn invalidate() {
+    STALE.store(true, Ordering::SeqCst);
+    // A video-mode change or a second plug-in load may also arrive before the
+    // next frame, so the held geometry is drawn while it is still valid.
+    unsafe { flush_pending("mode change") };
+}
+
+/// Forgets everything this process learned about the plug-in's device.
+///
+/// Called when the engine loads the plug-in again: the table is refilled, the
+/// device is new, and the objects built on the old one are worthless.
+///
+/// # Safety
+///
+/// Only the render thread may call this, and only between frames.
+pub unsafe fn reset() {
+    unsafe { release_pipeline() };
+    if let Some(pages) = unsafe { PAGES.get() }.as_mut() {
+        pages.clear();
+    }
+    if let Some(batcher) = unsafe { BATCHER.get() }.as_mut() {
+        *batcher = new_batcher();
+    }
+}
+
+fn new_batcher() -> Batcher {
+    Batcher::new(
+        crate::render::batch::DEFAULT_VERTEX_CAPACITY,
+        crate::render::batch::DEFAULT_INDEX_CAPACITY,
+    )
+}
+
 /// The vertex stride of the submission, from the engine's second-UV state.
+///
+/// The state id was read per draw as a defensive choice: the material trace has
+/// not yet settled which of `0x2A` and `0x29` the four submission functions
+/// drive, and a wrong stride would shear every triangle. The read is therefore
+/// kept behind this function, so the trace's answer changes the body of one
+/// function and nothing else.
 fn vertex_stride() -> Option<u32> {
     let original = ORIGINAL_GET_STATE.load(Ordering::SeqCst);
     if original == 0 {
@@ -480,7 +1154,7 @@ fn vertex_stride() -> Option<u32> {
     }
     let call: GetStateFn = unsafe { core::mem::transmute(original) };
     // State 0x2A selects the second texture-coordinate set.
-    let second_uv = unsafe { call(0x2A) };
+    let second_uv = unsafe { call(vertex::STATE_SECOND_UV) };
     let stride = if second_uv == 0 {
         vertex::STRIDE_ONE_UV
     } else {
@@ -490,38 +1164,149 @@ fn vertex_stride() -> Option<u32> {
 }
 
 /// The draw settings for this session.
+///
+/// The mapping divides by the frame the engine stated, never by the render
+/// target's size: the plug-in stretches a 640x480 frame over a 2560x1440 target,
+/// and a vertex mapped through the latter would land in the top-left corner.
 fn settings() -> Option<Settings> {
-    let (width, height) = capture::target_size()?;
-    let target = vertex::Target::new(width, height)?;
+    let target = unsafe { FRAME.get() }.target()?;
     Some(Settings {
         target,
-        // Fog and the cut-out need the engine's state ids, which milestone M3
-        // reads; today both stay off.
+        // Fog needs the engine's fog state, which milestone M3 reads.
         fog: None,
-        cutout: None,
     })
 }
 
-/// The page texture to sample, once one can be captured.
-fn page_texture() -> Option<crate::render::d3d11::Com> {
-    let texture = PAGE_TEXTURE.load(Ordering::SeqCst);
-    if texture == 0 {
-        warn_missing_page_texture();
-        return None;
-    }
-    Some(crate::render::d3d11::Com(texture as *mut c_void))
+/// Our texture for one page, built from the pixels the engine uploaded.
+struct PageView {
+    handle: u32,
+    view: Com,
+    class: Class,
 }
 
-/// Says once why absorbed geometry is still forwarded.
-fn warn_missing_page_texture() {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if !WARNED.swap(true, Ordering::SeqCst) {
-        log::warn(
-            "the accelerated page has no texture source yet: the page pixels (talloc/tupdate) \
-             arrive with milestone M2, so world geometry is forwarded to the plug-in and the \
-             session renders exactly as it does without acceleration",
-        );
+/// The class to treat a page as when its pixels have not been seen.
+const UNCAPTURED_CLASS: Class = Class::Blended;
+
+/// Our texture and view for `handle`, creating them on first use.
+///
+/// # Safety
+///
+/// Only the render thread may call this, with a captured device.
+unsafe fn page_texture(handle: u32) -> Option<PageView> {
+    let class = unsafe { PAGES.get() }
+        .as_ref()
+        .and_then(|pages| pages.get(handle))
+        .and_then(|page| page.classification())
+        .unwrap_or(UNCAPTURED_CLASS);
+    if let Some(textures) = unsafe { TEXTURES.get() }.as_ref()
+        && let Some(texture) = textures.get(&handle)
+    {
+        return Some(PageView {
+            handle,
+            view: texture.view,
+            class,
+        });
     }
+    let (device, _) = capture::captured()?;
+    let page = unsafe { PAGES.get() }.as_ref()?.get(handle)?;
+    let meta = page.meta();
+    let pixels = page.pixels();
+    if pixels.is_empty() {
+        return None;
+    }
+    let texture = unsafe {
+        device.create_texture_2d(
+            &crate::render::d3d11::Texture2DDesc {
+                width: meta.width,
+                height: meta.height,
+                mip_levels: 1,
+                array_size: 1,
+                format: crate::render::d3d11::format::B8G8R8A8_UNORM,
+                usage: crate::render::d3d11::USAGE_IMMUTABLE,
+                bind_flags: crate::render::d3d11::BIND_SHADER_RESOURCE,
+                ..crate::render::d3d11::Texture2DDesc::default()
+            },
+            Some(&crate::render::d3d11::SubresourceData {
+                data: pixels.as_ptr().cast_mut(),
+                pitch: meta.width * 4,
+                slice_pitch: 0,
+            }),
+        )
+    }?;
+    let view = unsafe { device.create_shader_resource_view(texture, core::ptr::null()) }?;
+    let textures = unsafe { TEXTURES.get() }.get_or_insert_with(HashMap::new);
+    textures.insert(handle, PageTexture { texture, view });
+    log::info(format!(
+        "page {handle} now has a texture of ours ({}x{}, {})",
+        meta.width,
+        meta.height,
+        class.word()
+    ));
+    Some(PageView {
+        handle,
+        view,
+        class,
+    })
+}
+
+/// Drops our texture for one page, because its pixels changed.
+///
+/// # Safety
+///
+/// Only the render thread may call this; nothing pending may still sample it.
+unsafe fn forget_texture(handle: u32) {
+    unsafe { flush_pending("page upload") };
+    let Some(textures) = unsafe { TEXTURES.get() }.as_mut() else {
+        return;
+    };
+    if let Some(texture) = textures.remove(&handle) {
+        unsafe {
+            texture.view.release();
+            texture.texture.release();
+        }
+    }
+}
+
+/// Drops every page texture.
+///
+/// # Safety
+///
+/// Only the render thread may call this; nothing pending may still sample them.
+unsafe fn drop_textures() {
+    let Some(textures) = unsafe { TEXTURES.get() }.as_mut() else {
+        return;
+    };
+    for (_, texture) in textures.drain() {
+        unsafe {
+            texture.view.release();
+            texture.texture.release();
+        }
+    }
+}
+
+/// Logs the frame counters once a second, at trace level.
+///
+/// # Safety
+///
+/// Only the render thread may call this.
+unsafe fn report_stats() {
+    let Some(batcher) = unsafe { BATCHER.get() }.as_ref() else {
+        return;
+    };
+    let now = now_ms();
+    let last = STATS_LOGGED_AT.load(Ordering::SeqCst);
+    if now.saturating_sub(last) < 1000 {
+        return;
+    }
+    STATS_LOGGED_AT.store(now, Ordering::SeqCst);
+    if !log::trace_enabled() {
+        return;
+    }
+    let stats = batcher.stats();
+    log::trace(format!(
+        "frame counters: {} bucket(s), {} draw(s), {} absorbed triangle(s), {} forwarded",
+        stats.buckets, stats.draws, stats.absorbed_triangles, stats.forwarded_triangles
+    ));
 }
 
 #[cfg(test)]
@@ -700,6 +1485,60 @@ mod tests {
         let forwarded = FORWARDED.lock().expect("not poisoned").clone();
         assert_eq!(forwarded.draw.len(), 1);
         assert_eq!(forwarded.draw[0].0, 1);
+    }
+
+    #[test]
+    fn the_first_install_replaces_an_entry_that_holds_the_export() {
+        let address = slots::SET_STATE;
+        assert_eq!(may_replace(address, 0x1234_5678, Some(0x1234_5678)), Ok(()));
+    }
+
+    #[test]
+    fn a_second_install_replaces_a_refilled_table() {
+        // `THRASH_opendll` refills the table with the raw exports of the module it
+        // just loaded, which is a different address after a second load. The same
+        // write has to accept it, or acceleration would die silently on a reload.
+        let address = slots::DRAW_TRIMESH;
+        assert_eq!(
+            may_replace(address, 0x2222_0000, Some(0x2222_0000)),
+            Ok(()),
+            "the refilled entry is the new module.s export"
+        );
+    }
+
+    #[test]
+    fn an_entry_that_is_not_the_loaded_export_is_refused() {
+        let address = slots::DRAW_TRISTRIP;
+        // The table still holds the previous module.s export.
+        assert_eq!(
+            may_replace(address, 0x1111_0000, Some(0x2222_0000)),
+            Err(Refusal::NotTheExport {
+                found: 0x1111_0000,
+                expected: Some(0x2222_0000),
+            })
+        );
+        // The plug-in does not resolve the name at all.
+        assert!(matches!(
+            may_replace(address, 0x1111_0000, None),
+            Err(Refusal::NotTheExport { .. })
+        ));
+        // An empty entry, and one outside the table the guard covers.
+        assert_eq!(
+            may_replace(address, 0, Some(0x2222_0000)),
+            Err(Refusal::Empty)
+        );
+        assert_eq!(
+            may_replace(0x006B_D900, 0x2222_0000, Some(0x2222_0000)),
+            Err(Refusal::OutsideTheTable)
+        );
+        assert!(
+            Refusal::NotTheExport {
+                found: 1,
+                expected: None,
+            }
+            .reason()
+            .contains("no such export")
+        );
     }
 
     #[test]

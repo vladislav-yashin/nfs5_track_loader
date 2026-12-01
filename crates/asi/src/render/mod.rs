@@ -23,6 +23,7 @@
 //! byte-identical; only its dispatch table in memory is redirected, and only for
 //! the entries this milestone draws through.
 
+pub mod batch;
 pub mod calls;
 #[cfg(all(windows, target_arch = "x86"))]
 pub mod capture;
@@ -30,6 +31,8 @@ pub mod capture;
 pub mod d3d11;
 #[cfg(all(windows, target_arch = "x86"))]
 pub mod driver;
+pub mod frame;
+pub mod page;
 #[cfg(all(windows, any(target_arch = "x86", test)))]
 pub mod pipeline;
 pub mod plan;

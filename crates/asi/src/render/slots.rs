@@ -93,15 +93,39 @@ pub const GET_STATE: usize = 0x006B_D984;
 pub const DRAW_TRISTRIP: usize = 0x006B_D99C;
 /// Address of `drawtrimesh@12`.
 pub const DRAW_TRIMESH: usize = 0x006B_D9AC;
+/// Address of `setvideomode@12`.
+pub const SET_VIDEO_MODE: usize = 0x006B_D958;
+/// Address of `window@4`.
+pub const WINDOW: usize = 0x006B_D9B0;
+/// Address of `clip@16`.
+pub const CLIP: usize = 0x006B_D9B4;
+/// Address of `talloc@20`.
+pub const TALLOC: usize = 0x006B_D968;
+/// Address of `tupdate@12`.
+pub const TUPDATE: usize = 0x006B_D940;
+/// Address of `tfree@4`.
+pub const TFREE: usize = 0x006B_D94C;
+/// Address of `pageflip@0`.
+pub const PAGE_FLIP: usize = 0x006B_D948;
+/// Address of `clearwindow@0`.
+pub const CLEAR_WINDOW: usize = 0x006B_D91C;
 
 /// The entries this build overwrites, and therefore the ones that must verify
 /// before any of them is replaced.
-pub const REQUIRED: [usize; 5] = [
+pub const REQUIRED: [usize; 13] = [
     SET_STATE,
     GET_STATE,
     SET_TEXTURE,
     DRAW_TRISTRIP,
     DRAW_TRIMESH,
+    SET_VIDEO_MODE,
+    WINDOW,
+    CLIP,
+    TALLOC,
+    TUPDATE,
+    TFREE,
+    PAGE_FLIP,
+    CLEAR_WINDOW,
 ];
 
 /// One slot whose stored pointer is not the plug-in's export.

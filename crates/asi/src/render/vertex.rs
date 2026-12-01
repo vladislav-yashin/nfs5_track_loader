@@ -46,6 +46,13 @@ pub const OFFSET_V0: u32 = 28;
 pub const OFFSET_U1: u32 = 32;
 pub const OFFSET_V1: u32 = 36;
 
+/// State id that selects the second texture-coordinate set, which is what makes a
+/// vertex 40 bytes instead of 32.
+///
+/// The trace has not yet settled whether all four submission functions drive this
+/// id, or `0x29` as well, so the read stays behind one function per draw.
+pub const STATE_SECOND_UV: u32 = 0x2A;
+
 /// `true` when `stride` is one of the two the engine uses.
 #[must_use]
 pub fn is_known_stride(stride: u32) -> bool {
@@ -155,8 +162,6 @@ pub struct Settings {
     pub target: Target,
     /// Fog colour, or `None` when the engine has fog off.
     pub fog: Option<[f32; 3]>,
-    /// Cut-out reference in `0..=1`, or `None` for no cut-out.
-    pub cutout: Option<f32>,
 }
 
 #[cfg(test)]

@@ -24,8 +24,9 @@
 
 #![cfg(windows)]
 
-use crate::render::calls::Batch;
+use crate::render::batch::Bucket;
 use crate::render::d3d11::{self, Com};
+use crate::render::page::Class;
 use crate::render::shader;
 use crate::render::vertex;
 
@@ -41,10 +42,23 @@ struct DrawConstants {
 /// Per-draw settings that do not come from the vertex stream.
 pub use crate::render::vertex::Settings;
 
+/// One bucket to draw, with the page its texture was captured into.
+#[derive(Debug, Clone, Copy)]
+pub struct Draw<'a> {
+    pub page: Com,
+    pub bucket: &'a Bucket,
+}
+
 /// Largest vertex buffer the accelerated path allocates, in vertices.
-const VERTEX_CAPACITY: u32 = crate::render::calls::MAX_VERTICES as u32;
-/// Largest index buffer, in indices: a full strip of 1610 triangles.
-const INDEX_CAPACITY: u32 = VERTEX_CAPACITY * 3;
+///
+/// A bucket holds several submissions now, so the buffer is far larger than the
+/// engine's per-call staging span; it is bounded by the 16-bit index format.
+const VERTEX_CAPACITY: u32 = crate::render::batch::DEFAULT_VERTEX_CAPACITY as u32;
+/// Largest index buffer, in indices: three per vertex of the vertex buffer.
+const INDEX_CAPACITY: u32 = crate::render::batch::DEFAULT_INDEX_CAPACITY as u32;
+/// Alpha reference the plug-in's own alpha test emulation uses (`ALPHAREF/255`
+/// with the default 128), which is what a cut-out page is drawn with.
+const CUTOUT_REFERENCE: f32 = 128.0 / 255.0;
 
 /// The interface objects one accelerated draw uses.
 pub struct Pipeline {
@@ -56,7 +70,14 @@ pub struct Pipeline {
     index_buffer: Com,
     constants: Com,
     sampler: Com,
+    /// `SRC_ALPHA` over `INV_SRC_ALPHA`, for a page with fractional alpha.
     blend: Com,
+    /// Blending off, for a page whose alpha is only ever 0 or 255.
+    opaque: Com,
+    /// Depth test with depth write, for a cut-out page.
+    depth_write: Com,
+    /// Depth test without depth write, for a blended page.
+    depth_read: Com,
 }
 
 impl Pipeline {
@@ -170,6 +191,17 @@ impl Pipeline {
 
         let blend = unsafe { device.create_blend_state(&blended()) }
             .ok_or("the blend state was not created")?;
+        let opaque = unsafe { device.create_blend_state(&unblended()) }
+            .ok_or("the opaque blend state was not created")?;
+        let depth_write =
+            unsafe { device.create_depth_stencil_state(&d3d11::DepthStencilDesc::default()) }
+                .ok_or("the depth state was not created")?;
+        let read_only = d3d11::DepthStencilDesc {
+            depth_write_mask: 0,
+            ..d3d11::DepthStencilDesc::default()
+        };
+        let depth_read = unsafe { device.create_depth_stencil_state(&read_only) }
+            .ok_or("the depth-read state was not created")?;
 
         Ok(Self {
             context,
@@ -181,72 +213,133 @@ impl Pipeline {
             constants,
             sampler,
             blend,
+            opaque,
+            depth_write,
+            depth_read,
         })
     }
 
-    /// Draws one batch with the captured page bound.
+    /// Draws a frame's buckets, capturing the driver's pipeline once around the
+    /// whole run.
     ///
-    /// The whole pipeline state this function touches is restored before it
-    /// returns, whether the draw succeeded or not.
+    /// The state capture is not per draw: a flush of a dozen buckets is one
+    /// interruption of the driver, not a dozen, which is the point of batching.
+    /// Every piece of state is given back before this returns, whether the draws
+    /// succeeded or not.
     ///
     /// # Safety
     ///
     /// Must be called from the thread that owns the device context, with the
     /// driver's render targets and viewport current.
-    pub unsafe fn draw(&self, batch: &Batch, settings: &Settings, page: Com) -> Result<(), String> {
-        if batch.indices.is_empty() || batch.vertices.is_empty() {
+    pub unsafe fn draw_all(&self, draws: &[Draw<'_>], settings: &Settings) -> Result<(), String> {
+        // Cut-out buckets are drawn before blended ones, and each class keeps its
+        // own submission order.
+        //
+        // A cut-out page writes depth and a blended page does not, so a blended
+        // layer drawn before the opaque surface behind it would not be composited
+        // onto that surface: the depth buffer would still hold its clear value, the
+        // opaque triangle would pass the depth test and replace the colour. Opaque
+        // geometry is order-free among itself, which is exactly why taking it first
+        // is safe; the blended buckets keep the order the engine submitted them in.
+        let mut ordered: Vec<Draw<'_>> = draws.to_vec();
+        ordered.sort_by_key(|draw| match draw.bucket.key().class {
+            Class::Cutout => 0,
+            Class::Blended => 1,
+        });
+        let draws = ordered.as_slice();
+        let mut drawn = 0_usize;
+        for draw in draws {
+            self.check(draw.bucket)?;
+            drawn += 1;
+        }
+        if drawn == 0 {
             return Ok(());
         }
-        let count = batch.vertices.len() / batch.stride as usize;
-        if count > VERTEX_CAPACITY as usize || batch.indices.len() > INDEX_CAPACITY as usize {
+        let saved = unsafe { State::capture(self.context) };
+        // The run is a separate function so the capture is given back on every
+        // path, including a failed map in the middle of the batch: an early
+        // return here would leak the references `capture` took and leave our
+        // bindings in the driver's context.
+        let result = unsafe { self.run(draws, settings) };
+        unsafe { saved.restore(self.context) };
+        result
+    }
+
+    /// Draws every bucket of a prepared run. The caller owns the state capture.
+    unsafe fn run(&self, draws: &[Draw<'_>], settings: &Settings) -> Result<(), String> {
+        for draw in draws {
+            unsafe {
+                self.upload(draw.bucket)?;
+                self.upload_constants(settings, draw.bucket.key().class);
+                self.context.ia_set_input_layout(self.layout);
+                self.context
+                    .ia_set_vertex_buffer(self.vertex_buffer, draw.bucket.stride(), 0);
+                self.context
+                    .ia_set_index_buffer(self.index_buffer, d3d11::format::R16_UINT, 0);
+                self.context.ia_set_topology(d3d11::TOPOLOGY_TRIANGLES);
+                self.context.vs_set_shader(self.vertex_shader);
+                self.context.ps_set_shader(self.pixel_shader);
+                self.context.vs_set_constant_buffer(self.constants);
+                self.context.ps_set_constant_buffer(self.constants);
+                self.context.ps_set_shader_resource(draw.page);
+                self.context.ps_set_sampler(self.sampler);
+                // The class decides both states: a cut-out page discards its
+                // transparent pixels and writes depth like the plug-in's own
+                // alpha test does, a blended page keeps its order and leaves
+                // depth alone so the surfaces behind it survive.
+                self.context
+                    .om_set_blend_state(self.blend(draw.bucket.key().class));
+                self.context
+                    .om_set_depth_stencil_state(self.depth(draw.bucket.key().class));
+                self.context
+                    .draw_indexed(draw.bucket.indices().len() as u32, 0, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejects a bucket the buffers cannot hold, before any state is touched.
+    fn check(&self, bucket: &Bucket) -> Result<(), String> {
+        if bucket.indices().is_empty() || bucket.vertices().is_empty() {
+            return Err("the bucket holds no geometry".to_owned());
+        }
+        let count = bucket.vertex_count();
+        if count > VERTEX_CAPACITY as usize || bucket.indices().len() > INDEX_CAPACITY as usize {
             return Err(format!(
-                "batch of {count} vertices and {} indices exceeds the buffers",
-                batch.indices.len()
+                "bucket of {count} vertices and {} indices exceeds the buffers",
+                bucket.indices().len()
             ));
         }
-        // The buffer holds 16-bit indices, which the 1612-vertex staging bound
-        // always fits; anything larger would be a staging bug, so refuse it
-        // rather than truncate it into a corrupt triangle.
-        if let Some(index) = batch
-            .indices
+        if let Some(index) = bucket
+            .indices()
             .iter()
             .find(|index| **index > u32::from(u16::MAX))
         {
             return Err(format!(
                 "index {index} of {} does not fit the 16-bit index buffer",
-                batch.indices.len()
+                bucket.indices().len()
             ));
         }
-
-        unsafe {
-            self.upload(batch)?;
-            self.upload_constants(settings);
-        }
-
-        let saved = unsafe { State::capture(self.context) };
-
-        unsafe {
-            self.context.ia_set_input_layout(self.layout);
-            self.context
-                .ia_set_vertex_buffer(self.vertex_buffer, batch.stride, 0);
-            self.context
-                .ia_set_index_buffer(self.index_buffer, d3d11::format::R16_UINT, 0);
-            self.context.ia_set_topology(d3d11::TOPOLOGY_TRIANGLES);
-            self.context.vs_set_shader(self.vertex_shader);
-            self.context.ps_set_shader(self.pixel_shader);
-            self.context.vs_set_constant_buffer(self.constants);
-            self.context.ps_set_constant_buffer(self.constants);
-            self.context.ps_set_shader_resource(page);
-            self.context.ps_set_sampler(self.sampler);
-            self.context.om_set_blend_state(self.blend);
-            self.context.draw_indexed(batch.indices.len() as u32, 0, 0);
-        }
-
-        unsafe { saved.restore(self.context) };
         Ok(())
     }
 
-    unsafe fn upload(&self, batch: &Batch) -> Result<(), String> {
+    /// The blend state one class draws with.
+    fn blend(&self, class: Class) -> Com {
+        match class {
+            Class::Blended => self.blend,
+            Class::Cutout => self.opaque,
+        }
+    }
+
+    /// The depth-stencil state one class draws with.
+    fn depth(&self, class: Class) -> Com {
+        match class {
+            Class::Blended => self.depth_read,
+            Class::Cutout => self.depth_write,
+        }
+    }
+
+    unsafe fn upload(&self, bucket: &Bucket) -> Result<(), String> {
         let mapped = unsafe {
             self.context
                 .map(self.vertex_buffer, 0, d3d11::MAP_WRITE_DISCARD)
@@ -254,9 +347,9 @@ impl Pipeline {
         .ok_or("the vertex buffer could not be mapped")?;
         unsafe {
             core::ptr::copy_nonoverlapping(
-                batch.vertices.as_ptr(),
+                bucket.vertices().as_ptr(),
                 mapped.data,
-                batch.vertices.len(),
+                bucket.vertices().len(),
             )
         };
         unsafe { self.context.unmap(self.vertex_buffer, 0) };
@@ -268,7 +361,7 @@ impl Pipeline {
         .ok_or("the index buffer could not be mapped")?;
         unsafe {
             let destination = mapped.data.cast::<u16>();
-            for (offset, index) in batch.indices.iter().enumerate() {
+            for (offset, index) in bucket.indices().iter().enumerate() {
                 destination.add(offset).write(*index as u16);
             }
         };
@@ -276,7 +369,13 @@ impl Pipeline {
         Ok(())
     }
 
-    fn upload_constants(&self, settings: &Settings) {
+    fn upload_constants(&self, settings: &Settings, class: Class) {
+        // A cut-out page is drawn with the alpha test the shader emulates; a
+        // blended page keeps every pixel the texture has.
+        let cutout = match class {
+            Class::Cutout => Some(CUTOUT_REFERENCE),
+            Class::Blended => None,
+        };
         let target = settings.target;
         let fog = settings.fog;
         let constants = DrawConstants {
@@ -293,10 +392,10 @@ impl Pipeline {
                 if fog.is_some() { 1.0 } else { 0.0 },
             ],
             cutout: [
-                settings.cutout.unwrap_or(0.0),
+                cutout.unwrap_or(0.0),
                 0.0,
                 0.0,
-                if settings.cutout.is_some() { 1.0 } else { 0.0 },
+                if cutout.is_some() { 1.0 } else { 0.0 },
             ],
         };
         let bytes = unsafe {
@@ -322,9 +421,9 @@ impl Pipeline {
     ///
     /// # Safety
     ///
-    /// The pipeline must not be used afterwards, and the loader never releases it:
-    /// it lives for the process lifetime. Only the headless test gives it back.
-    #[cfg(test)]
+    /// The pipeline must not be used afterwards. The accelerated path calls this
+    /// when the device is replaced by a second `THRASH_opendll` or a video-mode
+    /// change; the headless test also gives its objects back this way.
     pub unsafe fn release(&self) {
         for object in [
             self.vertex_shader,
@@ -335,6 +434,9 @@ impl Pipeline {
             self.constants,
             self.sampler,
             self.blend,
+            self.opaque,
+            self.depth_write,
+            self.depth_read,
         ] {
             unsafe { object.release() };
         }
@@ -352,6 +454,27 @@ fn blended() -> d3d11::BlendDesc {
         blend_op: d3d11::BLEND_OP_ADD,
         src_blend_alpha: d3d11::BLEND_SRC_ALPHA,
         dest_blend_alpha: d3d11::BLEND_INV_SRC_ALPHA,
+        blend_op_alpha: d3d11::BLEND_OP_ADD,
+        write_mask: d3d11::COLOR_WRITE_ALL,
+    };
+    d3d11::BlendDesc {
+        alpha_to_coverage: 0,
+        independent_blend: 0,
+        targets,
+    }
+}
+
+/// The blend state a cut-out page draws with: blending off, every channel
+/// written as it was sampled.
+fn unblended() -> d3d11::BlendDesc {
+    let mut targets = [d3d11::RenderTargetBlend::default(); 8];
+    targets[0] = d3d11::RenderTargetBlend {
+        blend_enable: 0,
+        src_blend: d3d11::BLEND_ONE,
+        dest_blend: d3d11::BLEND_ZERO,
+        blend_op: d3d11::BLEND_OP_ADD,
+        src_blend_alpha: d3d11::BLEND_ONE,
+        dest_blend_alpha: d3d11::BLEND_ZERO,
         blend_op_alpha: d3d11::BLEND_OP_ADD,
         write_mask: d3d11::COLOR_WRITE_ALL,
     };
@@ -381,6 +504,8 @@ struct State {
     blend: Com,
     blend_factor: [f32; 4],
     blend_mask: u32,
+    depth_stencil: Com,
+    stencil_reference: u32,
 }
 
 impl State {
@@ -391,6 +516,7 @@ impl State {
             unsafe { context.ia_get_vertex_buffer() };
         let (index_buffer, index_format, index_offset) = unsafe { context.ia_get_index_buffer() };
         let (blend, blend_factor, blend_mask) = unsafe { context.om_get_blend_state() };
+        let (depth_stencil, stencil_reference) = unsafe { context.om_get_depth_stencil_state() };
         Self {
             layout: unsafe { context.ia_get_input_layout() },
             vertex_buffer,
@@ -409,6 +535,8 @@ impl State {
             blend,
             blend_factor,
             blend_mask,
+            depth_stencil,
+            stencil_reference,
         }
     }
 
@@ -429,6 +557,7 @@ impl State {
             context.ps_set_shader_resource(self.shader_resource);
             context.ps_set_sampler(self.sampler);
             context.om_set_blend_state_with(self.blend, self.blend_factor, self.blend_mask);
+            context.om_set_depth_stencil_state_with(self.depth_stencil, self.stencil_reference);
         }
         for object in [
             self.layout,
@@ -441,6 +570,7 @@ impl State {
             self.shader_resource,
             self.sampler,
             self.blend,
+            self.depth_stencil,
         ] {
             unsafe { object.release() };
         }
@@ -450,7 +580,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::calls::{self, Topology};
+    use crate::render::batch::{Batcher, Key};
+    use crate::render::calls::{self, Batch, Topology};
     use crate::render::reference::{self, Page, Triangle};
     use crate::render::vertex::{Target, Vertex};
 
@@ -737,6 +868,33 @@ mod tests {
         }
     }
 
+    /// The key a test frame's geometry is filed under.
+    fn key(page: u32, class: Class) -> Key {
+        Key {
+            page,
+            class,
+            clip: [0, 0, WIDTH as i32, HEIGHT as i32],
+        }
+    }
+
+    /// Runs submissions through the batcher the loader uses, and returns the
+    /// buckets they became.
+    ///
+    /// Going through the batcher rather than building a bucket directly is the
+    /// point: the pixel test then covers the bucketing the frame really uses.
+    fn buckets(submissions: &[(u32, Class, &Scene)]) -> Vec<Bucket> {
+        let mut batcher = Batcher::new(
+            crate::render::batch::DEFAULT_VERTEX_CAPACITY,
+            crate::render::batch::DEFAULT_INDEX_CAPACITY,
+        );
+        let mut ready = Vec::new();
+        for (page, class, scene) in submissions {
+            ready.extend(batcher.push(key(*page, *class), &scene.batch()).ready);
+        }
+        ready.extend(batcher.flush());
+        ready
+    }
+
     fn two_triangles() -> (Scene, Scene) {
         (
             Scene(vec![
@@ -762,17 +920,22 @@ mod tests {
         let settings = Settings {
             target: Target::new(WIDTH, HEIGHT).expect("target"),
             fog: Some(FOG),
-            cutout: None,
         };
 
+        // One blended bucket per page: the two submissions are different keys, so
+        // the second blends over the first in submission order.
+        let buckets = buckets(&[(2, Class::Blended, &first), (3, Class::Blended, &second)]);
+        assert_eq!(buckets.len(), 2, "two pages never share a bucket here");
+
         target.begin(device.context);
-        // Two submissions, so the second blends over the first.
-        for scene in [&first, &second] {
-            unsafe {
-                pipeline
-                    .draw(&scene.batch(), &settings, view)
-                    .expect("the draw succeeds");
-            }
+        let draws: Vec<Draw<'_>> = buckets
+            .iter()
+            .map(|bucket| Draw { page: view, bucket })
+            .collect();
+        unsafe {
+            pipeline
+                .draw_all(&draws, &settings)
+                .expect("the draw succeeds");
         }
         let rendered = target.read(device.context);
 
@@ -780,7 +943,10 @@ mod tests {
             WIDTH,
             HEIGHT,
             BACKGROUND,
-            &[first.triangle(), second.triangle()],
+            &[
+                (first.triangle(), Class::Blended),
+                (second.triangle(), Class::Blended),
+            ],
             &settings,
             &page_pixels,
         );
@@ -852,12 +1018,22 @@ mod tests {
         let settings = Settings {
             target: Target::new(WIDTH, HEIGHT).expect("target"),
             fog: None,
-            cutout: None,
         };
 
         // A state of our own that the draw must not disturb: nothing bound in IA
         // or either shader stage, a distinguishing blend state, and this target.
         let foreign_blend = unsafe { device.device.create_blend_state(&blended()) }.expect("blend");
+        // A depth state of its own, with no depth write and a different stencil
+        // reference, so a leaked one is visible.
+        let foreign_depth = unsafe {
+            device
+                .device
+                .create_depth_stencil_state(&d3d11::DepthStencilDesc {
+                    depth_write_mask: 0,
+                    ..d3d11::DepthStencilDesc::default()
+                })
+        }
+        .expect("depth state");
         target.begin(device.context);
         unsafe {
             device.context.ia_set_input_layout(Com::NULL);
@@ -872,11 +1048,21 @@ mod tests {
             device.context.ps_set_shader_resource(Com::NULL);
             device.context.ps_set_sampler(Com::NULL);
             device.context.om_set_blend_state(foreign_blend);
+            device
+                .context
+                .om_set_depth_stencil_state_with(foreign_depth, 3);
         }
 
+        let bucket = buckets(&[(1, Class::Blended, &first)]).remove(0);
         unsafe {
             pipeline
-                .draw(&first.batch(), &settings, view)
+                .draw_all(
+                    &[Draw {
+                        page: view,
+                        bucket: &bucket,
+                    }],
+                    &settings,
+                )
                 .expect("the draw succeeds");
         }
 
@@ -921,6 +1107,20 @@ mod tests {
             assert_eq!(blend, foreign_blend, "the blend state was not restored");
             blend.release();
 
+            // The class decides the depth state per bucket, so leaving ours in
+            // place would change how the driver's own geometry writes depth for
+            // the rest of the frame.
+            let (depth_state, stencil_reference) = device.context.om_get_depth_stencil_state();
+            assert_eq!(
+                depth_state, foreign_depth,
+                "the depth-stencil state was not restored"
+            );
+            assert_eq!(
+                stencil_reference, 3,
+                "the stencil reference was not restored"
+            );
+            depth_state.release();
+
             let (colour, depth) = device.context.om_get_render_targets();
             assert_eq!(colour, target.colour_view, "the render target was changed");
             assert_eq!(depth, target.depth_view, "the depth target was changed");
@@ -930,6 +1130,7 @@ mod tests {
 
         unsafe {
             foreign_blend.release();
+            foreign_depth.release();
             pipeline.release();
             view.release();
         }
@@ -955,15 +1156,163 @@ mod tests {
         let settings = Settings {
             target: Target::new(WIDTH, HEIGHT).expect("target"),
             fog: None,
-            cutout: Some(0.5),
         };
+        let bucket = buckets(&[(1, Class::Cutout, &scene)]).remove(0);
         target.begin(device.context);
-        unsafe { pipeline.draw(&scene.batch(), &settings, view) }.expect("the draw succeeds");
+        unsafe {
+            pipeline
+                .draw_all(
+                    &[Draw {
+                        page: view,
+                        bucket: &bucket,
+                    }],
+                    &settings,
+                )
+                .expect("the draw succeeds");
+        }
         let rendered = target.read(device.context);
         let background = reference::to_unorm(BACKGROUND);
         assert!(
             rendered.iter().all(|pixel| *pixel == background),
             "a cut-out triangle must leave the background untouched"
+        );
+
+        unsafe {
+            pipeline.release();
+            view.release();
+        }
+        target.release();
+        unsafe {
+            device.context.release();
+            device.device.release();
+        }
+    }
+
+    #[test]
+    fn a_multi_bucket_frame_draws_in_fewer_calls_and_matches_the_cpu_reference() {
+        let device = Device::warp();
+        let target = Frame::new(&device);
+        let (view, page_pixels) = page(&device);
+        let pipeline = unsafe { Pipeline::new(device.device, device.context) }.expect("pipeline");
+        let settings = Settings {
+            target: Target::new(WIDTH, HEIGHT).expect("target"),
+            fog: Some(FOG),
+        };
+
+        // A frame of forty submissions over three keys: an opaque cut-out page
+        // covering the whole frame, a blended page over part of it, and a second
+        // blended page interleaved so the order matters.
+        // Fractional coordinates throughout: a vertex on an exact pixel centre sits
+        // on the fill rule.s boundary, where the device and the reference may
+        // legitimately disagree about one row of pixels.
+        let opaque = Scene(vec![
+            vertex(-4.37, -4.71, 0.9, [0.0, 0.0], 0xFF_FF_FF_FF, 255),
+            vertex(70.63, -4.19, 0.9, [1.0, 0.0], 0xFF_FF_FF_FF, 255),
+            vertex(-4.91, 70.13, 0.9, [0.0, 1.0], 0xFF_FF_FF_FF, 255),
+        ]);
+        let blended_a = Scene(vec![
+            vertex(6.37, 6.71, 0.5, [0.1, 0.1], 0x80_F0_80_40, 120),
+            vertex(40.63, 10.19, 0.5, [0.9, 0.1], 0x80_F0_80_40, 120),
+            vertex(14.91, 40.13, 0.5, [0.1, 0.9], 0x80_F0_80_40, 120),
+        ]);
+        let blended_b = Scene(vec![
+            vertex(24.37, 20.71, 0.3, [0.4, 0.4], 0x60_40_80_F0, 200),
+            vertex(58.63, 24.19, 0.3, [0.8, 0.4], 0x60_40_80_F0, 200),
+            vertex(30.91, 58.13, 0.3, [0.4, 0.8], 0x60_40_80_F0, 200),
+        ]);
+
+        let mut submissions: Vec<(u32, Class, &Scene)> = Vec::new();
+        // The cut-out page is re-submitted throughout the frame; being order-free
+        // it must collapse into one bucket, not one per run.
+        for _ in 0..20 {
+            submissions.push((1, Class::Cutout, &opaque));
+        }
+        for _ in 0..10 {
+            submissions.push((2, Class::Blended, &blended_a));
+        }
+        for _ in 0..10 {
+            submissions.push((3, Class::Blended, &blended_b));
+        }
+        let buckets = buckets(&submissions);
+        assert!(
+            buckets.len() < submissions.len() / 4,
+            "{} submissions became {} draws, which is not a reduction",
+            submissions.len(),
+            buckets.len()
+        );
+
+        target.begin(device.context);
+        let draws: Vec<Draw<'_>> = buckets
+            .iter()
+            .map(|bucket| Draw { page: view, bucket })
+            .collect();
+        unsafe {
+            pipeline
+                .draw_all(&draws, &settings)
+                .expect("the draws succeed");
+        }
+        let rendered = target.read(device.context);
+
+        // The CPU reference walks the buckets in the order the pipeline draws them:
+        // cut-out first, then blended in submission order. The cut-out bucket holds
+        // twenty copies of one opaque triangle, which is the same picture as one;
+        // the blended buckets accumulate a layer per triangle, so every copy is
+        // replayed.
+        let mut ordered: Vec<(Triangle, Class)> = vec![(opaque.triangle(), Class::Cutout)];
+        for bucket in &buckets {
+            if bucket.key().class == Class::Cutout {
+                continue;
+            }
+            let triangle = match bucket.key().page {
+                2 => blended_a.triangle(),
+                _ => blended_b.triangle(),
+            };
+            for _ in 0..bucket.triangles() {
+                ordered.push((triangle, Class::Blended));
+            }
+        }
+        let expected =
+            reference::render(WIDTH, HEIGHT, BACKGROUND, &ordered, &settings, &page_pixels);
+
+        // Every interior pixel must match. Pixels whose centre lies exactly on a
+        // triangle edge are excluded, because that is where the device's top-left
+        // fill rule and this reference may legitimately choose differently.
+        let edges = reference::boundary_mask(WIDTH, HEIGHT, &ordered, &settings);
+        let mut differing = 0_usize;
+        let mut compared = 0_usize;
+        for (index, (actual, wanted)) in rendered.iter().zip(&expected).enumerate() {
+            if edges[index] {
+                continue;
+            }
+            compared += 1;
+            if let Some(channel) = actual
+                .iter()
+                .zip(wanted)
+                .position(|(a, w)| a.abs_diff(*w) > 1)
+            {
+                if differing < 8 {
+                    eprintln!(
+                        "pixel ({}, {}): channel {channel} is {:?}, not {:?}",
+                        index as u32 % WIDTH,
+                        index as u32 / WIDTH,
+                        actual,
+                        wanted
+                    );
+                }
+                differing += 1;
+            }
+        }
+        assert!(
+            compared > (WIDTH * HEIGHT / 2) as usize,
+            "only {compared} of {} pixels were compared",
+            WIDTH * HEIGHT
+        );
+        assert_eq!(
+            differing,
+            0,
+            "the batched frame differs from the CPU reference in {differing} pixel(s) over {} \
+             draws",
+            buckets.len()
         );
 
         unsafe {

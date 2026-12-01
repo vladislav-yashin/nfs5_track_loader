@@ -14,11 +14,22 @@
 //! The text form is the contract. `Snapshot::render` writes it, `Snapshot::parse`
 //! reads it back, so a trace captured in the game can be committed as a fixture
 //! and diffed by a test without a game process.
+//!
+//! The file is rewritten while a race runs - the render thread flushes it about
+//! once a second, and on every page flip - so a session that ends without a clean
+//! teardown still leaves its summary behind. A session boundary is an idle
+//! stretch in the traffic, which is what the menu between two races looks like:
+//! the game runs a retail circuit and a custom track in one process, so the file
+//! holds one section per race, and compares either two sections of one file or two
+//! files ([`analyse`]).
 // The analyser half of the trace is what a lap comparison uses; the recorder is
 // what runs in the game. Both stay here so the text form is checked by tests.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::fmt::Write as _;
+
+/// How many finished sessions the file keeps, oldest dropped first.
+const MAX_SESSIONS: usize = 8;
 
 /// Highest object/stage selector the plug-in uses in the high word of an id.
 const MAX_STAGE: usize = 8;
@@ -39,6 +50,11 @@ pub struct Entry {
 /// Per-id summary of one lap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    /// Which lap within the file this summary belongs to, counting from one.
+    ///
+    /// A file holds one section per race session, because the game runs both a
+    /// retail circuit and a custom track in one process.
+    pub session: u32,
     /// Total `setstate`/`getstate` calls seen.
     pub calls: u64,
     /// Calls whose id fell outside the table.
@@ -48,14 +64,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Text form: one line per id, ascending, `set`/`get` on the same line.
+    /// Text form: one section header, then one line per id, ascending.
     #[must_use]
     pub fn render(&self) -> String {
         let mut text = String::new();
         let _ = writeln!(
             text,
-            "material trace calls={} out_of_range={}",
-            self.calls, self.out_of_range
+            "material trace session={} calls={} out_of_range={}",
+            self.session, self.calls, self.out_of_range
         );
         for (id, entry) in &self.ids {
             if entry.sets > 0 {
@@ -68,38 +84,59 @@ impl Snapshot {
         text
     }
 
-    /// Reads the text form back, ignoring lines it does not recognise.
+    /// Reads the first section of the text form back.
     ///
     /// A commit-able trace is the point: a fixture from a real lap is compared
     /// by the same analyser the game writes with.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let mut snapshot = Self::default();
+        Self::parse_all(text).into_iter().next().unwrap_or_default()
+    }
+
+    /// Reads every section of the text form back, in file order.
+    ///
+    /// Lines the form does not recognise - the leading comment, a blank line -
+    /// are skipped rather than rejected.
+    #[must_use]
+    pub fn parse_all(text: &str) -> Vec<Self> {
+        let mut sections: Vec<Self> = Vec::new();
+        let mut current: Option<Self> = None;
         let mut ids: Vec<(u32, Entry)> = Vec::new();
         for line in text.lines() {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("material trace ") {
+                if let Some(mut finished) = current.take() {
+                    finished.ids = std::mem::take(&mut ids);
+                    finished.ids.sort_unstable_by_key(|(id, _)| *id);
+                    sections.push(finished);
+                }
+                let mut snapshot = Self::default();
                 for field in rest.split_whitespace() {
                     let Some((key, value)) = field.split_once('=') else {
                         continue;
                     };
                     match key {
+                        "session" => snapshot.session = value.parse().unwrap_or(0),
                         "calls" => snapshot.calls = value.parse().unwrap_or(0),
                         "out_of_range" => snapshot.out_of_range = value.parse().unwrap_or(0),
                         _ => {}
                     }
                 }
+                current = Some(snapshot);
                 continue;
             }
-            let mut words = line.split_whitespace();
-            let (Some("id"), Some(id), Some(op)) = (words.next(), words.next(), words.next())
-            else {
+            let Some(rest) = line.strip_prefix("id ") else {
+                continue;
+            };
+            // A form without a header still yields one section.
+            current.get_or_insert_with(Self::default);
+            let mut words = rest.split_whitespace();
+            let (Some(id), Some(op)) = (words.next(), words.next()) else {
                 continue;
             };
             let Ok(id) = id.parse::<u32>() else {
                 continue;
             };
-            // "x<count> last <value>"
             let count = words
                 .next()
                 .and_then(|word| word.strip_prefix('x'))
@@ -113,12 +150,8 @@ impl Snapshot {
             let Some(value) = value else {
                 continue;
             };
-            let entry = ids
-                .iter_mut()
-                .find(|(existing, _)| *existing == id)
-                .map(|(_, entry)| entry);
-            let entry = match entry {
-                Some(entry) => entry,
+            let entry = match ids.iter_mut().find(|(existing, _)| *existing == id) {
+                Some((_, entry)) => entry,
                 None => {
                     ids.push((id, Entry::default()));
                     &mut ids.last_mut().expect("just pushed").1
@@ -136,9 +169,12 @@ impl Snapshot {
                 _ => {}
             }
         }
-        ids.sort_unstable_by_key(|(id, _)| *id);
-        snapshot.ids = ids;
-        snapshot
+        if let Some(mut finished) = current {
+            finished.ids = ids;
+            finished.ids.sort_unstable_by_key(|(id, _)| *id);
+            sections.push(finished);
+        }
+        sections
     }
 
     /// Ids that behave differently between two laps.
@@ -245,12 +281,19 @@ impl Difference {
     }
 }
 
-/// Records material-state traffic for one lap.
+/// Records material-state traffic, one section per race session.
+///
+/// The game runs both a retail circuit and a custom track in one process, so the
+/// recorder keeps finished sessions and the one in progress apart. A session is
+/// finished when the traffic goes idle - the menu between two races - which the
+/// caller decides, because only the caller owns a clock.
 #[derive(Clone)]
 pub struct MaterialTrace {
     entries: Box<[Entry]>,
     calls: u64,
     out_of_range: u64,
+    session: u32,
+    finished: Vec<Snapshot>,
 }
 
 impl Default for MaterialTrace {
@@ -267,6 +310,8 @@ impl MaterialTrace {
             entries: vec![Entry::default(); MAX_STAGE * (MAX_ID + 1)].into_boxed_slice(),
             calls: 0,
             out_of_range: 0,
+            session: 1,
+            finished: Vec::new(),
         }
     }
 
@@ -324,11 +369,109 @@ impl MaterialTrace {
         }
         ids.sort_unstable_by_key(|(id, _)| *id);
         Snapshot {
+            session: self.session,
             calls: self.calls,
             out_of_range: self.out_of_range,
             ids,
         }
     }
+
+    /// Which session is being recorded, counting from one.
+    #[must_use]
+    pub fn session(&self) -> u32 {
+        self.session
+    }
+
+    /// Closes the session in progress and starts the next one.
+    ///
+    /// Called when the traffic goes idle between two races, so that the file
+    /// holds one section per race instead of one summary of both. A session with
+    /// no traffic is not kept, so an idle stretch without a race does not add an
+    /// empty section.
+    pub fn finish_session(&mut self) {
+        if self.calls == 0 {
+            return;
+        }
+        let finished = self.snapshot();
+        self.finished.push(finished);
+        // A session per race means a long session at the menu could accumulate
+        // sections without bound; the oldest goes first, and the file says so.
+        while self.finished.len() > MAX_SESSIONS {
+            self.finished.remove(0);
+        }
+        self.session = self.session.saturating_add(1);
+        for entry in self.entries.iter_mut() {
+            *entry = Entry::default();
+        }
+        self.calls = 0;
+        self.out_of_range = 0;
+    }
+
+    /// Every section, the finished ones first and the one in progress last.
+    ///
+    /// The session in progress is included as soon as it has traffic, which is
+    /// what makes the file readable while a race is still running.
+    #[must_use]
+    pub fn snapshots(&self) -> Vec<Snapshot> {
+        let mut sections = self.finished.clone();
+        if self.calls > 0 {
+            sections.push(self.snapshot());
+        }
+        sections
+    }
+
+    /// The whole file: a comment, then one section per session.
+    #[must_use]
+    pub fn render_all(&self) -> String {
+        let mut text = String::from(
+            "; material state summary, written continuously while MaterialTrace = 1\n\
+             ; one section per race session; copy this file out of the game directory and\n\
+             ; compare two sections, or two files, with the lap analyser\n",
+        );
+        for section in self.snapshots() {
+            text.push('\n');
+            text.push_str(&section.render());
+        }
+        text
+    }
+}
+
+/// Writes the summary text to `path`, replacing whatever was there.
+///
+/// # Errors
+///
+/// Returns the I/O error the write hit, which the caller reports instead of
+/// letting it reach the renderer: a read-only game directory must cost the trace
+/// and nothing else.
+pub fn write_summary(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)
+}
+
+/// Compares two sections, given either one file per lap or one file with both.
+///
+/// # Errors
+///
+/// Returns why there are not two sections to compare.
+pub fn analyse(first: &str, second: Option<&str>) -> Result<Vec<Difference>, String> {
+    let second = match second {
+        Some(text) => Snapshot::parse(text),
+        None => {
+            let sections = Snapshot::parse_all(first);
+            let mut sections = sections.into_iter();
+            let Some(first_section) = sections.next() else {
+                return Err("the file holds no material trace section".to_owned());
+            };
+            let Some(second_section) = sections.next() else {
+                return Err(format!(
+                    "the file holds one section (session {}); capture a second lap or pass \
+                     a second file",
+                    first_section.session
+                ));
+            };
+            second_section
+        }
+    };
+    Ok(Snapshot::parse(first).diff(&second))
 }
 
 #[cfg(test)]
@@ -478,5 +621,106 @@ mod tests {
         );
         assert_eq!(snapshot.ids.len(), 1);
         assert_eq!(snapshot.ids[0].0, 10);
+    }
+
+    #[test]
+    fn a_session_boundary_keeps_both_laps_and_numbers_them() {
+        let mut trace = MaterialTrace::new();
+        trace.set(0x0A, 2);
+        trace.set(0x26, 1);
+        trace.finish_session();
+        // The next race drives a different material branch.
+        trace.set(0x0A, 0);
+        trace.set(0x36, 1);
+
+        let sections = trace.snapshots();
+        assert_eq!(sections.len(), 2, "one section per race");
+        assert_eq!(sections[0].session, 1);
+        assert_eq!(sections[0].calls, 2);
+        assert_eq!(sections[1].session, 2);
+        assert_eq!(sections[1].calls, 2);
+        // The blend enable differs between the two races.
+        assert_eq!(sections[0].ids[0].1.last_set, 2);
+        assert_eq!(sections[1].ids[0].1.last_set, 0);
+    }
+
+    #[test]
+    fn an_idle_stretch_without_traffic_adds_no_empty_section() {
+        let mut trace = MaterialTrace::new();
+        trace.finish_session();
+        trace.finish_session();
+        assert!(trace.snapshots().is_empty());
+        assert_eq!(
+            trace.session(),
+            1,
+            "no race was recorded, so none was closed"
+        );
+    }
+
+    #[test]
+    fn the_file_holds_every_session_and_parses_back_to_them() {
+        let mut trace = MaterialTrace::new();
+        trace.set(0x0A, 2);
+        trace.get(0x0A, 2);
+        trace.finish_session();
+        trace.set(0x0A, 0);
+        let text = trace.render_all();
+        assert!(text.contains("session=1"), "{text}");
+        assert!(text.contains("session=2"), "{text}");
+        let sections = Snapshot::parse_all(&text);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].session, 1);
+        assert_eq!(sections[1].session, 2);
+        // `parse` is the first section, which the two-lap fixtures rely on.
+        assert_eq!(Snapshot::parse(&text).session, 1);
+    }
+
+    #[test]
+    fn the_analyser_takes_one_file_with_both_laps_or_two_files() {
+        let mut trace = MaterialTrace::new();
+        trace.set(0x0A, 2);
+        trace.finish_session();
+        trace.set(0x0A, 0);
+        let both = trace.render_all();
+
+        let from_one_file = analyse(&both, None).expect("two sections in one file");
+        let first = trace.snapshots()[0].render();
+        let second = trace.snapshots()[1].render();
+        let from_two_files = analyse(&first, Some(&second)).expect("one section per file");
+        assert_eq!(from_one_file, from_two_files);
+        assert!(
+            from_one_file
+                .iter()
+                .any(|difference| difference.describe().contains("id 10 set: 2 then 0")),
+            "{from_one_file:?}"
+        );
+
+        // One section alone is reported, not silently compared with itself.
+        let error = analyse(&first, None).expect_err("a single lap cannot be diffed");
+        assert!(error.contains("one section"), "{error}");
+        assert!(analyse("", None).is_err());
+    }
+
+    #[test]
+    fn the_summary_is_written_where_the_caller_asks() {
+        let directory = std::env::temp_dir().join("nfs5-material-trace-test");
+        std::fs::create_dir_all(&directory).expect("a temporary directory");
+        let path = directory.join("summary.log");
+        let mut trace = MaterialTrace::new();
+        trace.set(0x0A, 2);
+        write_summary(&path, &trace.render_all()).expect("the summary is written");
+        let written = std::fs::read_to_string(&path).expect("the summary is readable");
+        assert!(written.contains("session=1"), "{written}");
+        assert_eq!(Snapshot::parse(&written).ids[0].1.last_set, 2);
+        std::fs::remove_file(&path).expect("the summary is removed");
+    }
+
+    #[test]
+    fn a_summary_that_cannot_be_written_is_an_error_not_a_panic() {
+        let path = std::env::temp_dir()
+            .join("nfs5-no-such-directory-for-tracing")
+            .join("nested")
+            .join("summary.log");
+        assert!(write_summary(&path, "material trace session=1 calls=0\n").is_err());
     }
 }

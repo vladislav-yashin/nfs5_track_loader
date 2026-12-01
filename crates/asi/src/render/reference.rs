@@ -21,7 +21,19 @@
 //! Colours are returned in `[b, g, r, a]` order, the byte order of the
 //! `B8G8R8A8_UNORM` render target the test reads back.
 
+use crate::render::page::Class;
 use crate::render::vertex::{Settings, Target, Vertex};
+
+/// Alpha the cut-out discards below, the same value the pipeline passes to the
+/// shader.
+pub const CUTOUT_REFERENCE: f32 = 128.0 / 255.0;
+
+/// What a draw needs beyond the triangle stream: the settings the constant
+/// buffer carries, and the page it samples.
+struct Context<'a> {
+    settings: &'a Settings,
+    page: &'a Page,
+}
 
 /// A texture page as the pipeline samples it.
 #[derive(Debug, Clone)]
@@ -81,12 +93,17 @@ fn from_unorm(texel: [u8; 4]) -> [f32; 4] {
 }
 
 /// Renders `triangles` over `background` and returns the pixels in `[b, g, r, a]`.
+///
+/// Each triangle carries the class of the page it samples, because that decides
+/// both the blend state and whether it writes depth: a cut-out page discards
+/// below its alpha reference, draws with blending off and writes depth, a blended
+/// page draws `SRC_ALPHA` over `INV_SRC_ALPHA` and leaves depth alone.
 #[must_use]
 pub fn render(
     width: u32,
     height: u32,
     background: [f32; 4],
-    triangles: &[Triangle],
+    triangles: &[(Triangle, Class)],
     settings: &Settings,
     page: &Page,
 ) -> Vec<[u8; 4]> {
@@ -94,15 +111,15 @@ pub fn render(
     let mut colour = vec![background; (width * height) as usize];
     let mut depth = vec![1.0_f32; (width * height) as usize];
 
-    for triangle in triangles {
+    for (triangle, class) in triangles {
         draw(
             width,
             height,
             &mut colour,
             &mut depth,
             triangle,
-            settings,
-            page,
+            *class,
+            &Context { settings, page },
         );
     }
     colour
@@ -114,10 +131,10 @@ fn draw(
     colour: &mut [[u8; 4]],
     depth: &mut [f32],
     triangle: &Triangle,
-    settings: &Settings,
-    page: &Page,
+    class: Class,
+    context: &Context<'_>,
 ) {
-    let target = settings.target;
+    let target = context.settings.target;
     // Screen-space vertices, after the same mapping the vertex shader applies.
     let mut screen = [[0.0_f32; 3]; 3];
     let mut uv = [[0.0_f32; 2]; 3];
@@ -169,7 +186,7 @@ fn draw(
 
             let u = first * uv[0][0] + second * uv[1][0] + third * uv[2][0];
             let v = first * uv[0][1] + second * uv[1][1] + third * uv[2][1];
-            let page_colour = page.sample(u, v);
+            let page_colour = context.page.sample(u, v);
             let mut source = [0.0_f32; 4];
             for channel in 0..4 {
                 let tint = first * diffuse[0][channel]
@@ -178,12 +195,12 @@ fn draw(
                 source[channel] = (page_colour[channel] * tint).clamp(0.0, 1.0);
             }
 
-            if let Some(reference) = settings.cutout
+            if let Some(reference) = cutout_reference(class)
                 && source[3] < reference
             {
                 continue;
             }
-            if let Some(fog_colour) = settings.fog {
+            if let Some(fog_colour) = context.settings.fog {
                 let factor = (first * fog[0] + second * fog[1] + third * fog[2]).clamp(0.0, 1.0);
                 for channel in 0..3 {
                     source[channel] =
@@ -191,17 +208,112 @@ fn draw(
                 }
             }
 
-            // Source alpha over inverse source alpha, against the quantised target.
-            let destination = from_unorm(colour[index]);
-            let alpha = source[3];
-            let mut result = [0.0_f32; 4];
-            for channel in 0..4 {
-                result[channel] = source[channel] * alpha + destination[channel] * (1.0 - alpha);
+            match class {
+                // Blending off: the source replaces the destination outright.
+                Class::Cutout => {
+                    colour[index] = to_unorm(source);
+                    depth[index] = z;
+                }
+                // Source alpha over inverse source alpha, against the quantised
+                // target, leaving the depth buffer alone.
+                Class::Blended => {
+                    let destination = from_unorm(colour[index]);
+                    let alpha = source[3];
+                    let mut result = [0.0_f32; 4];
+                    for channel in 0..4 {
+                        result[channel] =
+                            source[channel] * alpha + destination[channel] * (1.0 - alpha);
+                    }
+                    colour[index] = to_unorm(result);
+                }
             }
-            colour[index] = to_unorm(result);
-            depth[index] = z;
         }
     }
+}
+
+/// The alpha reference a class discards below, or `None` when it never discards.
+fn cutout_reference(class: Class) -> Option<f32> {
+    match class {
+        Class::Cutout => Some(CUTOUT_REFERENCE),
+        Class::Blended => None,
+    }
+}
+
+/// Marks the pixels whose centre lies within one pixel of a triangle edge.
+///
+/// Coverage on a boundary is the one place where this rasteriser and a D3D11
+/// device may legitimately disagree: the device works in 1/256 sub-pixel units
+/// and applies the top-left fill rule, so a pixel whose centre falls within a
+/// pixel of an edge may be covered on one and not the other. Comparing a frame is
+/// therefore done on the pixels this mask leaves out, and the pixel test says so
+/// rather than carrying a colour tolerance that would hide a real difference.
+#[must_use]
+pub fn boundary_mask(
+    width: u32,
+    height: u32,
+    triangles: &[(Triangle, Class)],
+    settings: &Settings,
+) -> Vec<bool> {
+    let mut mask = vec![false; (width * height) as usize];
+    let target = settings.target;
+    for (triangle, _) in triangles {
+        let mut screen = [[0.0_f32; 2]; 3];
+        for (corner, vertex) in triangle.0.iter().enumerate() {
+            let clip = target.clip(vertex.x, vertex.y, vertex.z);
+            screen[corner] = [
+                (clip[0] + 1.0) * 0.5 * width as f32,
+                (1.0 - clip[1]) * 0.5 * height as f32,
+            ];
+        }
+        let corners = screen;
+        let mut edges = [[0.0_f32; 2]; 3];
+        for index in 0..3 {
+            let from = corners[index];
+            let to = corners[(index + 1) % 3];
+            edges[index] = [to[0] - from[0], to[1] - from[1]];
+        }
+        let low = |axis: usize| -> u32 {
+            (corners
+                .iter()
+                .map(|corner| corner[axis])
+                .fold(f32::MAX, f32::min)
+                .floor()
+                - 1.0)
+                .max(0.0) as u32
+        };
+        let high = |axis: usize, limit: u32| -> u32 {
+            let reach = corners
+                .iter()
+                .map(|corner| corner[axis])
+                .fold(f32::MIN, f32::max)
+                .ceil()
+                + 1.0;
+            (reach as u32).min(limit)
+        };
+        let min_x = low(0);
+        let max_x = high(0, width);
+        let min_y = low(1);
+        let max_y = high(1, height);
+        for y in min_y..max_y {
+            for x in min_x..max_x {
+                let point = [x as f32 + 0.5, y as f32 + 0.5];
+                let near = (0..3).any(|index| {
+                    let from = corners[index];
+                    let edge = edges[index];
+                    let length = edge[0].hypot(edge[1]);
+                    if length == 0.0 {
+                        return true;
+                    }
+                    let to_point = [point[0] - from[0], point[1] - from[1]];
+                    (edge[0] * to_point[1] - edge[1] * to_point[0]).abs() / length < 1.0
+                });
+                if near {
+                    mask[(y * width + x) as usize] = true;
+                }
+            }
+        }
+    }
+    mask
 }
 
 #[cfg(test)]
@@ -240,7 +352,6 @@ mod tests {
         Settings {
             target: Target::new(8, 8).expect("target"),
             fog: None,
-            cutout: None,
         }
     }
 
@@ -255,7 +366,14 @@ mod tests {
 
     #[test]
     fn a_covered_frame_takes_the_page_colour() {
-        let pixels = render(8, 8, [0.0, 0.0, 0.0, 1.0], &[full()], &settings(), &page());
+        let pixels = render(
+            8,
+            8,
+            [0.0, 0.0, 0.0, 1.0],
+            &[(full(), Class::Cutout)],
+            &settings(),
+            &page(),
+        );
         // The left half of the page is red, the right half green; the UVs run
         // left to right across the frame.
         assert_eq!(pixels[0], [0, 0, 255, 255], "bottom-left is red in BGRA");
@@ -288,7 +406,7 @@ mod tests {
             8,
             8,
             [0.0, 0.0, 0.0, 1.0],
-            &[full(), behind],
+            &[(full(), Class::Cutout), (behind, Class::Cutout)],
             &settings(),
             &page(),
         );
@@ -301,11 +419,14 @@ mod tests {
         for vertex in &mut triangle.0 {
             vertex.diffuse = 0x40_FF_FF_FF;
         }
-        let cut = Settings {
-            cutout: Some(0.5),
-            ..settings()
-        };
-        let pixels = render(8, 8, [0.0, 0.0, 0.0, 1.0], &[triangle], &cut, &page());
+        let pixels = render(
+            8,
+            8,
+            [0.0, 0.0, 0.0, 1.0],
+            &[(triangle, Class::Cutout)],
+            &settings(),
+            &page(),
+        );
         assert!(pixels.iter().all(|pixel| *pixel == [0, 0, 0, 255]));
     }
 
@@ -319,7 +440,7 @@ mod tests {
             8,
             8,
             [0.0, 0.0, 1.0, 1.0],
-            &[triangle],
+            &[(triangle, Class::Blended)],
             &settings(),
             &page(),
         );
@@ -340,7 +461,14 @@ mod tests {
             fog: Some([0.0, 0.0, 0.0]),
             ..settings()
         };
-        let pixels = render(8, 8, [1.0, 1.0, 1.0, 1.0], &[triangle], &fogged, &page());
+        let pixels = render(
+            8,
+            8,
+            [1.0, 1.0, 1.0, 1.0],
+            &[(triangle, Class::Cutout)],
+            &fogged,
+            &page(),
+        );
         assert_eq!(pixels[0], [0, 0, 0, 255], "fog colour replaces the surface");
     }
 
