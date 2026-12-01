@@ -48,7 +48,10 @@ Consequences the implementation holds to:
 - The table is verified against the plug-in's *resolved exports* first. If any overwritten slot does
   not reproduce the export the engine actually received, nothing is replaced, the reason is logged and
   acceleration is refused. The loader's file layer, catalogue injection and display names are
-  untouched by that refusal.
+  untouched by that refusal. Those exports are taken two ways - from the resolution the engine was
+  observed making, and from the loaded module's own export directory - because the engine's load is
+  not always observable (see "The takeover arms from the engine's own renderer calls, not from the
+  load").
 - The table is not contiguous (`0x006BD918`, `0x006BD980`, `0x006BD998`, `0x006BD9A0` and `0x006BD9A4`
   hold unrelated data), so slots are named explicitly and a write outside
   `0x006BD910..=0x006BD9B8` is refused rather than attempted.
@@ -196,6 +199,86 @@ change marks the device objects stale so the next draw releases and rebuilds the
 its buffers and every page texture go first, in that order, and the batcher is emptied so no geometry
 built against the old device is drawn with the new one. The file layer, catalogue injection and label
 hooks keep their once-per-process behaviour: they belong to the loader, not to the renderer.
+
+### The takeover arms from the engine's own renderer calls, not from the load
+
+The first arming path watched the plug-in load: `LoadLibraryA` and `GetProcAddress` are hooked in the
+executable's import table, each resolved export is recorded against its slot, and the table is verified
+when the engine has resolved all 36 names. A session on the owner's NFS5 Enhanced installation showed
+that path never firing - the log carried the startup lines and then nothing, no table rewrite, no
+capture, no counters. The reason is composition, not a bug in the watch: Enhanced hooks
+`THRASH_opendll` itself (`[INFO] Hook THRASH_opendll installed at 00574FA0` in `nfs5_enhanced.log`) and
+loads the plug-in from its own module (`THRASH driver .\drivers\dx11z loaded at 736B0000`, at 0.19 s).
+An executable import thunk is only reached by a call made *from the executable*, so a middleware that
+performs the load itself is invisible to that watch, and remains invisible however it is fixed.
+
+What the executable does say - `FUN_00574FA0`, `0x00574FA0..=0x005755FD`, from the recorded
+disassembly - is who fills the table when the body runs: `0x00574FF3 MOV ESI,[0x005B2050]` then
+`0x00575001 CALL ESI` loads the plug-in and `0x00575005 MOV [0x0069E5E8],EAX` keeps the module handle;
+`0x00575033 MOV ESI,[0x005B205C]` then repeated `PUSH name; PUSH module; CALL ESI; MOV [0x006BD9XX],EAX`
+resolves and stores each export (`[0x006BD934]`, `[0x006BD91C]`, `[0x006BD9B4]`, `[0x006BD950]`,
+`[0x006BD93C]`, `[0x006BD948]` and so on up to `0x005753F4`). `[0x005B2050]` and `[0x005B205C]` are the
+executable's own import thunks for `LoadLibraryA` and `GetProcAddress`. With Enhanced's hook on the
+entry, whether that body runs at all is Enhanced's decision, and the session above says it does not
+- so the question is settled as *not determined by the executable*, and the arming path is designed
+not to need the answer.
+
+For `load-custom-track-packages` task 4.3 the same evidence is the composition rule: Enhanced
+redirects the renderer open and wraps individual entries (`THRASH_readrect wrapped`, `Registry Thrash
+Driver dx reported to the game as dx11`) from its own module, and our hooks sit on the executable's
+imports. The two layers never see each other's calls, so a resource served by our file layer and a
+call redirected by Enhanced must each be reasoned about per module, never as one shared import table.
+
+The arming path therefore starts from the table, which is filled whichever module did the load:
+
+- Two engine call sites are rewritten at `InitializeASI` to reach this build first: the only
+  `call dword ptr [0x006BD95C]` (`_THRASH_init@0`) at `0x005758C3` (`FF 15 5C D9 6B 00`), and the
+  end-of-frame `call dword ptr [0x006BD948]` (`_THRASH_pageflip@0`) at `0x004A53AF`
+  (`FF 15 48 D9 6B 00`) inside `FUN_004A4A70` (six call sites of `pageflip@0` exist; the frame one is
+  the one that runs every frame).
+- `init@0` is the gate that matters, and the disassembly is why: the open function reaches it at
+  `0x005758C3` immediately after pushing the three material states at `0x005758A2`, `0x005758B0` and
+  `0x005758BD`, and the plug-in creates its device inside it. Arming there means the device capture is
+  attached to the right module *before* the device exists.
+- The gate names the module that owns the table by address (`GetModuleHandleExA` with
+  `FROM_ADDRESS|UNCHANGED_REFCOUNT`), reads that module's export directory in memory, and compares all
+  36 slot dwords against it. No load is observed, no path is assumed: a table that belongs to another
+  module, or that a middleware has wrapped in an entry this build replaces, is refused with the slot
+  named in the log.
+- Both gates then forward to whatever the table holds, so the engine's own path is unchanged whether
+  the arm succeeded or not, and a refused arm costs one indirect call.
+
+The alternatives were weighed and rejected on risk, not on effort:
+
+- **A trampoline on `0x00574FA0`**, chained to whatever is installed now: rejected. Enhanced already
+  owns that entry, its hook's prologue is not ours to understand, and a chain built on a guess about
+  another middleware's stub is exactly how a vendor hook gets clobbered. "Never clobber" is the
+  stronger requirement.
+- **Repairing the `GetProcAddress` watch**: rejected as a fix, kept as a second path. It is not broken:
+  it observes the executable's calls and is blind to another module's by construction. It stays
+  installed because in a plain installation (no Enhanced) it still arms earlier than any call site.
+- **Polling the table from a thread**: rejected. It would rewrite the table without the engine being
+  at a known point, and one extra thread inside a frame-limited game buys nothing over a gate the
+  engine itself calls.
+
+The gate patch is permanent. There is no order in which the six bytes of `FF 15 <slot>` can be written
+back while a thread runs the site: every intermediate form is a plausible indirect call through a
+partly rewritten slot address or a wild relative branch, so the stub stays and forwards. The gates are
+also the re-arm point: a second renderer open refills the table, the same sites run again, the owner
+address is compared, the old pipeline, buffers and page textures are released, the device capture is
+re-attached to the new module, and the entries are re-verified against it.
+
+The whole decision is offline-testable: the verdict is a pure function of the table's contents and a
+resolution closure, exercised against synthetic tables - first arm, re-arm after a refill, an
+unidentified owner, a foreign table, an empty table, a wrapped required entry and a wrapped entry
+outside this build - and the six expected bytes of each gate are asserted against the disassembly
+recorded above.
+
+Log contract, so the next in-game run is readable on its own: one INFO line when each gate installs,
+one INFO line naming the module when the table is rewritten (with how many slots matched and how many
+entries were replaced), one ERROR line per distinct refusal reason, and one INFO line on the first
+submission the build actually absorbs. A session that does nothing must say which of those points it
+stopped at.
 
 ### The material trace writes on a boundary the player reaches
 
