@@ -26,3 +26,27 @@ The loader SHALL support custom records on existing profiles without profile mig
 
 - **WHEN** the player opens the custom circuit's records for the first time
 - **THEN** it shows an empty record state and the stock records remain available
+
+### Requirement: Record lifecycle and retention
+
+The loader SHALL create custom-track records from results earned in a race, keep the fastest time per holder and car, and retain those records per player profile, stable track ID, direction and mirror across restarts, package removal and reinstall, within the retention bound recorded in the change design. Deleting a profile SHALL end its custom records.
+
+#### Scenario: Earn and improve a record
+
+- **WHEN** a player finishes two races on a custom circuit with the same holder and car and the second time is faster
+- **THEN** the circuit's records show the faster time once, under that holder and car
+
+#### Scenario: Record a second variant
+
+- **WHEN** a player records a result in the forward direction and then races the same circuit backward or mirrored
+- **THEN** the new result does not replace the forward entry and the forward entry stays visible
+
+#### Scenario: Remove and reinstall a package
+
+- **WHEN** a package directory is removed and later reinstalled with the same ID
+- **THEN** the profile that recorded results on it sees those entries again without racing it
+
+#### Scenario: Delete a profile
+
+- **WHEN** a player deletes a profile that had custom records and starts another one
+- **THEN** the new profile shows the empty record state for every custom circuit
