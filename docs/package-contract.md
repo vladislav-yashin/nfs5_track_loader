@@ -80,7 +80,10 @@ Both racing lines are required. The engine loads `GameData\Track\racer\work\<id>
 forward direction and `<id>1.lsp` for the backward direction before it starts a race. When the file
 is absent it prints `FILE_loadpack - unable to unpack file` at race start and continues with a
 zero-filled line, so the race only begins after the dialog is dismissed. The loader serves the two
-declared files from the package directory instead of the installation copy.
+declared files from the package directory instead of the installation copy. Known edge: a package
+`id` that is a stock stem plus a digit (for example `coastal0`) makes its racing line shadow the
+stock circuit's derived line when that stock track is raced, so authors must not choose such ids;
+the loader accepts them today.
 
 Every resource value is a **single file name**: no directories, no `..`, no drive letters, no
 absolute paths, no control characters, no reserved Windows device names. The file must exist in the

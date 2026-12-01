@@ -11,6 +11,10 @@
 - [x] 2.2 Implement discovery and validation in a headless library with a CLI entry point: schema version, id and name limits, path containment, duplicate identity, required and optional resources.
 - [x] 2.3 Add fixture packages and tests for a valid package, an unsupported schema, a missing required resource, a duplicate id against stock and against another package, a traversal reference and an over-long id or name.
 - [ ] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
+  - Stale: the contract gained the required `racing_line_forward` and `racing_line_backward`
+    resources on 2026-12-01, after the earlier verification, so the editor export was never checked
+    against the current field set. 2.4 closes only once the editor's export consumes the same fields
+    (a separate session is implementing that editor change).
 - [x] 2.5 Add the racing lines to the package contract as required resources: `racing_line_forward`
   is `<id>0.lsp` and `racing_line_backward` is `<id>1.lsp`, the files the engine loads before it
   starts a race. A package that lacks either one is rejected at discovery with a `missing_resource`

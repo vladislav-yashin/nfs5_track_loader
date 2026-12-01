@@ -103,7 +103,8 @@ The file layer serves them from the package because the engine requests them thr
 prefix after `GameData\track\` and then applies the existing bare-name rules, so
 `GameData\Track\racer\work\<id>0.lsp` maps to the declared package file while a stock stem such as
 `racer\work\coastal0.lsp` passes through untouched. `<id><0|1>.lsp` is also accepted as an
-undeclared package file, for parity with the other derived names.
+undeclared package file, for parity with the other derived names; the rule accepts only the
+direction digits `0` and `1`, because those are the only names the engine derives.
 
 Residual note on the `.crp` container: the racing-line failure is independent of the container
 format. `FUN_004876e0` / `FUN_0059f8f0` accept a header-less raw `karT` container, so the packaged

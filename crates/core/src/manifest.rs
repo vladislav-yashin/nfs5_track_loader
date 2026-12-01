@@ -360,7 +360,8 @@ fn is_reserved_device_name(name: &str) -> bool {
 /// Derived names (for example `<id>_audio.scn` or an extra `<id>_laps.scn`) are
 /// served without being listed in the manifest, matching how the installation
 /// stores stock resources. The racing lines are also accepted without a
-/// separator, because the engine derives them as `<id><0|1>.lsp`.
+/// separator, because the engine derives them as `<id><0|1>.lsp`; only the two
+/// direction digits are accepted.
 #[must_use]
 pub fn is_package_resource_name(id: &str, file_name: &str) -> bool {
     let id = id.to_ascii_lowercase();
@@ -372,7 +373,7 @@ pub fn is_package_resource_name(id: &str, file_name: &str) -> bool {
         return true;
     }
     rest.strip_suffix(".lsp")
-        .is_some_and(|digits| digits.len() == 1 && digits.as_bytes()[0].is_ascii_digit())
+        .is_some_and(|direction| matches!(direction, "0" | "1"))
 }
 
 #[cfg(test)]
@@ -497,9 +498,11 @@ mod tests {
     }
 
     #[test]
-    fn racing_lines_are_accepted_without_a_separator() {
+    fn racing_lines_are_accepted_for_the_two_directions_only() {
         assert!(is_package_resource_name("demo_track", "demo_track0.lsp"));
         assert!(is_package_resource_name("demo_track", "DEMO_TRACK1.LSP"));
+        assert!(!is_package_resource_name("demo_track", "demo_track2.lsp"));
+        assert!(!is_package_resource_name("demo_track", "demo_track9.lsp"));
         assert!(!is_package_resource_name(
             "demo_track",
             "demo_track0.lsp.bak"
