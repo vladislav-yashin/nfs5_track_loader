@@ -81,8 +81,45 @@ pub fn next_free_title(catalogue: &StockCatalogue) -> u16 {
     title
 }
 
+/// The front-end string ids one package owns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabelIds {
+    /// Id stored in the record's `+0x04` field and read by the circuit list.
+    pub title: u16,
+    /// Selector label, always [`SELECTOR_OFFSET`] above the title.
+    pub selector: u16,
+}
+
+/// Front-end ids reserved for one package: its title, its selector and the ids
+/// between them.
+pub const LABEL_SPAN: u16 = SELECTOR_OFFSET + 1;
+
+/// Plans the label ids of `count` packages starting at `first_title`.
+///
+/// Every package owns a [`LABEL_SPAN`]-wide block so that no package's title can
+/// become another package's selector. Packages that no longer fit below the id
+/// ceiling are left out; the caller reports them instead of reusing an id.
+#[must_use]
+pub fn plan_labels(first_title: u16, count: usize) -> Vec<LabelIds> {
+    let mut plan = Vec::with_capacity(count);
+    let mut title = first_title;
+    while plan.len() < count {
+        let Some(selector) = title.checked_add(SELECTOR_OFFSET) else {
+            break;
+        };
+        plan.push(LabelIds { title, selector });
+        match selector.checked_add(1) {
+            Some(next) => title = next,
+            None => break,
+        }
+    }
+    plan
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn catalogue(records: &[(u16, u16, &str, &str)]) -> StockCatalogue {
@@ -137,5 +174,59 @@ mod tests {
     fn allocates_a_title_above_the_installation() {
         let catalogue = catalogue(&[(1, 300, "a", "A"), (2, 315, "b", "B")]);
         assert_eq!(next_free_title(&catalogue), 316);
+    }
+
+    #[test]
+    fn plans_a_title_and_selector_pair_per_package() {
+        let plan = plan_labels(1_000, 3);
+        assert_eq!(
+            plan,
+            [
+                LabelIds {
+                    title: 1_000,
+                    selector: 1_000 + SELECTOR_OFFSET
+                },
+                LabelIds {
+                    title: 1_000 + LABEL_SPAN,
+                    selector: 1_000 + LABEL_SPAN + SELECTOR_OFFSET
+                },
+                LabelIds {
+                    title: 1_000 + 2 * LABEL_SPAN,
+                    selector: 1_000 + 2 * LABEL_SPAN + SELECTOR_OFFSET
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn never_lets_a_package_title_reach_another_packages_selector() {
+        let plan = plan_labels(1_000, 256);
+        assert_eq!(plan.len(), 256);
+        let mut ids = BTreeSet::new();
+        for labels in &plan {
+            assert!(
+                ids.insert(labels.title),
+                "title {} is allocated twice",
+                labels.title
+            );
+            assert!(
+                ids.insert(labels.selector),
+                "selector {} is allocated twice",
+                labels.selector
+            );
+        }
+    }
+
+    #[test]
+    fn stops_at_the_end_of_the_id_space() {
+        let plan = plan_labels(u16::MAX - SELECTOR_OFFSET, 4);
+        assert_eq!(
+            plan,
+            [LabelIds {
+                title: u16::MAX - SELECTOR_OFFSET,
+                selector: u16::MAX
+            }]
+        );
+        assert!(plan_labels(u16::MAX - 1, 1).is_empty());
     }
 }

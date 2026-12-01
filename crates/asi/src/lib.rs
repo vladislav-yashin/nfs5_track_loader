@@ -4,9 +4,9 @@
 //! All work happens there and never in `DllMain`, so no loader lock is held while
 //! the configuration and packages are read.
 //!
-//! Current scope: executable guard, configuration, package discovery, startup log
-//! and the file layer that serves package resources. Catalog and string-table
-//! injection are the next tasks.
+//! Current scope: executable guard, configuration, package discovery, startup log,
+//! the file layer that serves package resources, catalogue injection and the
+//! front-end display names of the injected circuits.
 
 mod config;
 #[cfg(target_arch = "x86")]
@@ -21,15 +21,18 @@ mod inject;
 mod log;
 #[cfg(target_arch = "x86")]
 mod patch;
+#[cfg(target_arch = "x86")]
+mod strings;
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 mod vfs;
 
+use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use nfs5_custom_tracks_core::{
     CUSTOM_TRACKS_DIR, DiscoveryOptions, Package, StockCatalogue, StockCatalogue as Catalogue,
-    discover, encode_record, locate_catalogue, next_free_number, next_free_title,
+    discover, encode_record, locate_catalogue, next_free_number, next_free_title, plan_labels,
 };
 
 static INIT: Once = Once::new();
@@ -138,7 +141,7 @@ fn run() {
         discovery.warnings().count()
     ));
 
-    let records = build_records(stock.as_ref(), &discovery.packages);
+    let injection = build_records(stock.as_ref(), &discovery.packages);
     let files = vfs::VirtualFiles::new(&root, discovery.packages);
     let served = files.len();
     log::trace("resolving the game module");
@@ -148,14 +151,14 @@ fn run() {
         log::error("cannot resolve the game module; file layer not installed");
         return;
     }
-    install_game_layer(module, files, records, served, config.inject_catalogue);
+    install_game_layer(module, files, injection, served, config.inject_catalogue);
 }
 
 #[cfg(target_arch = "x86")]
 fn install_game_layer(
     module: *mut core::ffi::c_void,
     files: vfs::VirtualFiles,
-    records: Vec<Vec<u8>>,
+    injection: Injection,
     served: usize,
     inject: bool,
 ) {
@@ -172,17 +175,23 @@ fn install_game_layer(
         log::info("catalogue injection disabled by configuration");
         return;
     }
-    match unsafe { inject::install(module, records) } {
+    match unsafe { inject::install(module, injection.records) } {
         Ok(()) => {}
         Err(error) => log::error(format!("catalogue injection is unavailable: {error}")),
     }
+
+    let named = unsafe { strings::install(module, &injection.labels) };
+    log::info(format!(
+        "front-end names registered: circuit list={}, selector={}",
+        named.global, named.pack
+    ));
 }
 
 #[cfg(not(target_arch = "x86"))]
 fn install_game_layer(
     _module: *mut core::ffi::c_void,
     _files: vfs::VirtualFiles,
-    _records: Vec<Vec<u8>>,
+    _injection: Injection,
     served: usize,
     _inject: bool,
 ) {
@@ -190,28 +199,74 @@ fn install_game_layer(
     log::warn("this build has no hook layer: build the ASI for i686-pc-windows-gnu");
 }
 
+/// One package's display name and the front-end label ids reserved for it.
+#[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+struct LabelRegistration {
+    title: u16,
+    selector: u16,
+    name: CString,
+}
+
+/// Catalogue records and display names prepared for the installed packages.
+#[derive(Default)]
+struct Injection {
+    records: Vec<Vec<u8>>,
+    labels: Vec<LabelRegistration>,
+}
+
 /// Builds one catalogue record per package with identities that are free in the
-/// installation.
-fn build_records(stock: Option<&StockCatalogue>, packages: &[Package]) -> Vec<Vec<u8>> {
+/// installation, together with the label ids that name them.
+fn build_records(stock: Option<&StockCatalogue>, packages: &[Package]) -> Injection {
     if packages.is_empty() {
-        return Vec::new();
+        return Injection::default();
     }
-    let (mut number, mut title) = match stock {
+    let (mut number, first_title) = match stock {
         Some(catalogue) => (next_free_number(catalogue), next_free_title(catalogue)),
         None => (1, 1_000),
     };
 
-    let mut records = Vec::with_capacity(packages.len());
-    for package in packages {
-        records.push(encode_record(number, title, package.id(), package.name()));
+    // A circuit is named through its title id and through the selector id
+    // `title + 0x28`, so both ids belong to the package and the titles of two
+    // packages are never adjacent: one package's title must not become another
+    // package's selector.
+    let plan = plan_labels(first_title, packages.len());
+    if plan.len() < packages.len() {
+        log::error(format!(
+            "only {} of {} packages fit in the front-end string id space",
+            plan.len(),
+            packages.len()
+        ));
+    }
+
+    let mut injection = Injection::default();
+    for (index, package) in packages.iter().enumerate() {
+        let labels = plan.get(index).copied();
+        // A package without free ids keeps title 0, which the engine resolves to
+        // its own empty string: it is never shown under another circuit's name.
+        let title = labels.map_or(0, |labels| labels.title);
+        injection
+            .records
+            .push(encode_record(number, title, package.id(), package.name()));
         log::info(format!(
             "record plan: {} -> id {number}, title {title}",
             package.id()
         ));
+        if let Some(labels) = labels {
+            match CString::new(package.name()) {
+                Ok(name) => injection.labels.push(LabelRegistration {
+                    title: labels.title,
+                    selector: labels.selector,
+                    name,
+                }),
+                Err(_) => log::error(format!(
+                    "package {}: the display name cannot be stored as a C string",
+                    package.id()
+                )),
+            }
+        }
         number = number.saturating_add(1);
-        title = title.saturating_add(1);
     }
-    records
+    injection
 }
 
 fn game_root() -> Option<PathBuf> {
