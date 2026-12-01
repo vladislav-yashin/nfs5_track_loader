@@ -339,6 +339,19 @@ impl PageChoice {
         self.chosen
     }
 
+    /// Reopens the automatic selection, keeping the configured kind.
+    ///
+    /// The front end binds menu pages long before a race, so a choice carried over
+    /// from the menu names a page the race never draws and no submission of that
+    /// session is ever absorbed. A session boundary reopens it, and the first
+    /// attributed submission of the new session settles it again.
+    pub fn reset(&mut self) {
+        self.chosen = match self.selection {
+            Selection::Handle(handle) => Some(handle),
+            Selection::FirstSeen => None,
+        };
+    }
+
     /// `true` when geometry drawn with `handle` belongs to the accelerated page.
     ///
     /// The automatic selection settles on the first submission, and only that

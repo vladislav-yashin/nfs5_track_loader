@@ -177,6 +177,55 @@ chosen by asking `VirtualQuery` which of the two candidate arguments is a commit
 the page's size; a value below `0x10000` is never treated as a pointer. The choice is logged once, and a
 session that settles the question changes one function.
 
+### The world's page is bound through `setstate(1, handle)`, not through `settexture@4`
+
+The run that fixed attribution (`draw shims: total=69164, attributed=69164`) still absorbed nothing:
+`known_page=0` for every submission while 788 pages had been captured and classified in the same
+session. The two id spaces never met, because this build only watched `settexture@4`.
+
+The game's own disassembly says why. `settexture@4` has 17 call sites and every one of them is in a 2D,
+HUD or material helper - `0x004677E0`, `0x004DC610`, `0x0052A7F0`, `0x00537B40` (call at
+`0x00537C5E`), `0x0053D570` (`0x0053D633`), `0x005400B0` (`0x0054019B`), `0x00555440` (calls at
+`0x00555455`, `0x0055546F`, `0x0055547E`), `0x005554B0`, `0x00556910`, `0x00562680`, `0x0056D4C0`,
+`0x00572B40` - and **none inside the six geometry submitters**. The one path that is fully readable is
+the game's own "set texture object" helper at `0x00555440`: for a handle below `0x10` it passes the
+value straight through, and otherwise it unbinds (`settexture(0)` at `0x00555455`), calls
+`0x005554B0` with the object, loads `MOV EAX,[ESI+0x10]` and binds that (`0x0055546F`). So the engine
+keeps the plug-in's handle at texture object `+0x10`, which is exactly what `talloc@20` returned on
+that path - identity holds there.
+
+The geometry takes the other entry. The plug-in masks a state id to its low word and treats case 1 as a
+texture bind: `Driver::SetState` is `state = id & 0xFFFF`, then `switch (state) { case 1: return
+SetTexture(value); ... }`, and both entries end in `Driver::SetTexture`, which reads a value below `16`
+as a selector naming the stage to unbind (0 every stage, 1 stage 0, 2 stage 1) and requires
+`handle >= 0x10000` plus membership in its own handle map before it binds. `talloc@20` returns that
+same `Texture*` and `tupdate@12` takes it. Provenance: `nfs5_enhanced`, the owner's repository
+(`https://github.com/iArtorias/nfs5_enhanced`), `drivers/dx11/src/driver.cpp` - `THRASH_talloc`,
+`THRASH_settexture`, `THRASH_tupdate`, `Driver::SetTexture`, `Driver::SetState`, `IsTextureHandle` -
+commit `a6a89826`, retrieved 2026-12-01.
+
+Which site pushes id 1 is not visible statically: no `PUSH 0x1` precedes any `CALL [0x006BD97C]`, and
+the twelve call sites whose id comes from a register all push it through thin wrappers
+(`0x00540480`, `0x005404A0`, `0x00540500`, `0x00540550`, `0x00540590`, `0x00535A60`, `0x00556E5A`).
+The recorded material trace settles that the traffic exists: id 1 was set 28 699 times in one session,
+next to 140 158 sets of id `0x0A` and 77 234 of `0x24`.
+
+Consequences in `render::shims`: `set_state` writes `CURRENT_TEXTURE` when `(id & 0xFFFF) == 1`, the same
+rule then applies to both entries, and a value below `0x10000` clears the selection instead of binding
+it - an unbind selector must not leave the previous page selected for the draw that follows. The
+per-second line `texture identity: settexture values [...], setstate(1) values [...], recent talloc
+handles [...]` prints the two value probes next to the handles `talloc@20` returned, so the next run
+answers the remaining question by inspection: equal values mean the bind is plain identity at a
+timing this build can follow, while a shifted or unrelated value means the engine wraps the handle
+before binding and the offset has to come from the disassembly, not from a heuristic.
+
+The automatic page choice is per race session, not per process: `Selection::FirstSeen` settles on the
+first submission it sees, and the front end binds menu pages minutes before a race, so a choice kept for
+the life of the process would name a menu page no race submission ever uses. The session boundaries that
+already forget the attribution misses and the recently allocated handles reopen the choice as well, and
+each session settles on a page of its own draw traffic - a handle named in the configuration is not
+reopened, because that is the owner's decision rather than a guess.
+
 ### Batching, and the one ordering rule that is not optional
 
 Submissions become buckets keyed by `(page, blend class, clip rect)`. A cut-out bucket is order-free
