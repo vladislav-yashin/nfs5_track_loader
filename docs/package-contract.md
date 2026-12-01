@@ -18,6 +18,9 @@ CustomTracks/
     brands_hatch_indy1.lsp
     brands_hatch_indy_cameras.scn   (optional)
     brands_hatch_indy_audio.scn     (optional, derived)
+    brands_hatch_indy_sky.fsh       (optional sky group)
+    brands_hatch_indy_sky.bin       (optional sky group)
+    brands_hatch_indy_sky.txt       (optional sky group)
 ```
 
 `CustomTracks` is relative to the game root, next to `Porsche.exe`.
@@ -49,7 +52,10 @@ it is limited to **19 printable ASCII characters** and must not start or end wit
     "start_forward": "brands_hatch_indy_fstart.scn",
     "start_backward": "brands_hatch_indy_bstart.scn",
     "racing_line_forward": "brands_hatch_indy0.lsp",
-    "racing_line_backward": "brands_hatch_indy1.lsp"
+    "racing_line_backward": "brands_hatch_indy1.lsp",
+    "sky_textures": "brands_hatch_indy_sky.fsh",
+    "sky_geometry": "brands_hatch_indy_sky.bin",
+    "sky_config": "brands_hatch_indy_sky.txt"
   }
 }
 ```
@@ -75,6 +81,9 @@ it is limited to **19 printable ASCII characters** and must not start or end wit
 | `racing_line_forward` | yes | `.lsp` | Racing line for the forward direction, `<id>0.lsp`. |
 | `racing_line_backward` | yes | `.lsp` | Racing line for the backward direction, `<id>1.lsp`. |
 | `cameras` | no | `.scn` | Camera scene, when the circuit ships one. |
+| `sky_textures` | no | `.fsh` | Sky texture archive, served as `Sky\<id>.fsh`. |
+| `sky_geometry` | no | `.bin` | Sky geometry, served as `Sky\<id>.bin`. |
+| `sky_config` | no | `.txt` | Sky layer configuration, served as `Sky\<id>.txt`. |
 
 Both racing lines are required. The engine loads `GameData\Track\racer\work\<id>0.lsp` for the
 forward direction and `<id>1.lsp` for the backward direction before it starts a race. When the file
@@ -84,6 +93,16 @@ declared files from the package directory instead of the installation copy. Know
 `id` that is a stock stem plus a digit (for example `coastal0`) makes its racing line shadow the
 stock circuit's derived line when that stock track is raced, so authors must not choose such ids;
 the loader accepts them today.
+
+The sky files are a second optional group. At race start the engine reads
+`GameData\Track\Sky\<id>.fsh`, `<id>.bin` and `<id>.txt` beside the circuit and falls back to its own
+`default.*` sky when a file is absent; the sky is not stored inside the `.crp`. The three members are
+**all or none**: declaring one or two of them rejects the package with an `incomplete_sky_group`
+finding that names the missing field, because a partial set would render a half-built sky. A package
+that declares none is valid and renders the engine's default sky. The files are served by role, not by
+name: `Sky\<id>.fsh` uses the declared `sky_textures` file whatever it is called (the editor stages
+`<id>_sky.fsh`, `<id>_sky.bin`, `<id>_sky.txt`), and a stock sky such as `Sky\alps.fsh` is never
+redirected.
 
 Every resource value is a **single file name**: no directories, no `..`, no drive letters, no
 absolute paths, no control characters, no reserved Windows device names. The file must exist in the
@@ -118,6 +137,7 @@ of the contract and are not reworded casually:
 | `invalid_version` | error | The version string breaks the length or character rules. |
 | `invalid_author` | error | The author string breaks the length or character rules. |
 | `invalid_resource_reference` | error | A reference is not a plain file name or has the wrong extension. |
+| `incomplete_sky_group` | error | Only some of `sky_textures`, `sky_geometry` and `sky_config` are declared. |
 | `missing_resource` | error | A declared file is absent from the package. |
 | `package_unreadable` | error | The package directory cannot be listed. |
 | `duplicate_package_id` | error | Another package already uses the identity. |

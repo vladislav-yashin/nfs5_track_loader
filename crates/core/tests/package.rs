@@ -102,3 +102,60 @@ fn rejects_a_package_without_the_forward_racing_line() {
     assert_eq!(missing[0].field.as_deref(), Some("racing_line_forward"));
     assert_eq!(missing[0].resource.as_deref(), Some("test_circuit0.lsp"));
 }
+
+#[test]
+fn accepts_a_package_without_sky_resources() {
+    let workspace = Workspace::new();
+    let dir = workspace.package("no_sky", "test_circuit", "Test Circuit", |_| {});
+
+    let package = load_package(&dir).expect("the sky group is optional");
+    assert_eq!(package.file_count(), 9);
+    assert!(package.resolve("test_circuit_sky.fsh").is_none());
+}
+
+#[test]
+fn serves_a_complete_sky_group() {
+    let workspace = Workspace::new();
+    let sky = [
+        ("sky_textures", "test_circuit_sky.fsh"),
+        ("sky_geometry", "test_circuit_sky.bin"),
+        ("sky_config", "test_circuit_sky.txt"),
+    ];
+    let manifest = support::manifest_json_with_sky("test_circuit", "Test Circuit", &sky);
+    let mut files = support::standard_files("test_circuit");
+    for (_, file) in sky {
+        files.push(file.into());
+    }
+    let files = files.iter().map(String::as_str).collect::<Vec<_>>();
+    let dir = workspace.package_with_manifest("with_sky", &manifest, &files);
+
+    let package = load_package(&dir).expect("a complete sky group is valid");
+    assert_eq!(package.file_count(), 12);
+    assert!(package.resolve("test_circuit_sky.fsh").is_some());
+    assert!(package.resolve("test_circuit_sky.bin").is_some());
+    assert!(package.resolve("test_circuit_sky.txt").is_some());
+}
+
+#[test]
+fn rejects_a_partial_sky_group_naming_the_missing_field() {
+    let workspace = Workspace::new();
+    let sky = [
+        ("sky_textures", "test_circuit_sky.fsh"),
+        ("sky_geometry", "test_circuit_sky.bin"),
+    ];
+    let manifest = support::manifest_json_with_sky("test_circuit", "Test Circuit", &sky);
+    let mut files = support::standard_files("test_circuit");
+    for (_, file) in sky {
+        files.push(file.into());
+    }
+    let files = files.iter().map(String::as_str).collect::<Vec<_>>();
+    let dir = workspace.package_with_manifest("partial_sky", &manifest, &files);
+
+    let findings = load_package(&dir).expect_err("a partial sky group must be rejected");
+    let finding = findings
+        .iter()
+        .find(|finding| finding.code == codes::INCOMPLETE_SKY_GROUP)
+        .unwrap_or_else(|| panic!("{findings:?}"));
+    assert_eq!(finding.field.as_deref(), Some("sky_config"));
+    assert!(finding.message.contains("sky_config"), "{finding:?}");
+}

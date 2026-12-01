@@ -21,6 +21,7 @@ pub mod codes {
     pub const INVALID_VERSION: &str = "invalid_version";
     pub const INVALID_AUTHOR: &str = "invalid_author";
     pub const INVALID_RESOURCE_REFERENCE: &str = "invalid_resource_reference";
+    pub const INCOMPLETE_SKY_GROUP: &str = "incomplete_sky_group";
     pub const MISSING_RESOURCE: &str = "missing_resource";
     pub const PACKAGE_UNREADABLE: &str = "package_unreadable";
     pub const DUPLICATE_PACKAGE_ID: &str = "duplicate_package_id";

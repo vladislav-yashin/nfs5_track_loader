@@ -111,6 +111,39 @@ format. `FUN_004876e0` / `FUN_0059f8f0` accept a header-less raw `karT` containe
 geometry loads either way. The remaining distinction is size only: above 16 MB the 24-bit stream
 header cannot describe the payload, so a raw container is the only form the loader accepts today.
 
+### Sky resources are an optional all-or-none group
+
+The sky is not stored inside the `.crp`. At race start the engine loads three separate files beside
+the circuit, each with its own graceful `default.*` fallback:
+
+- textures - `%sSky\%s.fsh` (`FUN_0045dbd0`, format string `0x5cf130`);
+- geometry - `%sSky\%s.bin` (`FUN_00459660`, format string `0x5ceefc`);
+- layer configuration - `%sSky\%s.txt` (format string `0x5cf518`).
+
+Because the fallback is graceful, a package without them still races - but it renders the engine's
+default sky. The observed defect is a red sky on the failing installation, while the working
+reference installation carries `Sky\brands_hatch_indy.{fsh,bin,txt}` at 160112 / 29148 / 3458 bytes.
+
+Contract v1 therefore gains `sky_textures` (`.fsh`), `sky_geometry` (`.bin`) and `sky_config`
+(`.txt`) as one **optional group, without a schema bump**: every existing package stays valid, and a
+package that declares none keeps the engine's own fallback, which is the behaviour of the stock
+circuits that ship no sky of their own. The group is all-or-none; a partial declaration is rejected
+with the `incomplete_sky_group` finding, which names the missing field. The three files are one unit
+in the engine - textures, geometry and the layer table that indexes them - so a subset would render a
+sky assembled from mixed sources, which is the red or black sky this change exists to remove, and a
+rejected package is far easier to diagnose than a wrong picture.
+
+Serving is by role, never by name. The engine requests `GameData\Track\Sky\<id>.fsh`, `<id>.bin` and
+`<id>.txt`, while a package stores the `_sky` suffixed files (`<id>_sky.fsh`, `<id>_sky.bin`,
+`<id>_sky.txt`) that the editor stages, because `<id>.fsh` is already the circuit's texture archive.
+The file layer strips one optional `sky\` prefix after `GameData\track\` - the same way the
+`racer\work\` racing-line case strips its subdirectory - then requires the package's own stem, one of
+the three sky extensions, no further backslash and no colon, and answers with the declared file of
+the matching role. A package without a sky group answers nothing, so the request continues into the
+installation and the engine fallback applies; a stock name such as `Sky\alps.fsh` cannot match a
+package. The layer had to change because it rejected every remainder that still contained a backslash,
+so the sky was unreachable even when the files were present.
+
 ### Catalog records are appended in memory
 
 The catalog is parsed once by `FUN_004fae20` into a game-heap block; the count and pointer are the

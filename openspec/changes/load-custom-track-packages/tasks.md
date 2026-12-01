@@ -31,6 +31,21 @@
     `GameData\Track\racer\work\<stem>0.lsp` (forward) and `<stem>1.lsp` (backward), 2604 bytes each
     (4 + 8*325, first dword 1).
 
+- [x] 2.6 Add the engine's three sky files to schema 1 as one optional group: `sky_textures` (`.fsh`),
+  `sky_geometry` (`.bin`) and `sky_config` (`.txt`). The schema version does not change, so existing
+  packages stay valid; the group is all-or-none, so a package that declares one or two members is
+  rejected with an `incomplete_sky_group` finding that names the missing field, while a package that
+  declares none is valid and renders the engine's default sky.
+  - Engine evidence: the sky is not inside the `.crp`. At race start the engine loads three separate
+    files beside the circuit with graceful `default.*` fallbacks: `%sSky\%s.fsh` (textures,
+    `FUN_0045dbd0`, format string `0x5cf130`), `%sSky\%s.bin` (geometry, `FUN_00459660`, format
+    string `0x5ceefc`) and `%sSky\%s.txt` (layer configuration, format string `0x5cf518`).
+  - Symptom: the failing installation rendered a red sky; the working reference installation carries
+    `Sky\brands_hatch_indy.{fsh,bin,txt}` at 160112 / 29148 / 3458 bytes.
+  - All-or-none rationale: textures, geometry and the layer table that indexes them are one unit in
+    the engine, so a subset would render a sky assembled from mixed sources instead of failing
+    visibly, which is harder to diagnose than a rejected package.
+
 ## 3. ASI skeleton and catalog injection
 
 - [x] 3.1 Add a 32-bit `cdylib` workspace with `InitializeASI`, executable timestamp and image-size guard, configuration file, startup log and no work inside `DllMain`.
@@ -60,6 +75,23 @@
 - [ ] 4.6 Verify manually in game: race start in both directions of an installed package without the
   `FILE_loadpack - unable to unpack file` dialog, and the startup log or serving trace naming the
   `.lsp` file the layer served. Left unchecked until the interactive run is recorded.
+
+- [x] 4.7 Serve the sky files from the package: map `GameData\Track\Sky\<id>.fsh`, `<id>.bin` and
+  `<id>.txt` to the declared `sky_textures`, `sky_geometry` and `sky_config` file of the package. The
+  redirect strips one optional `sky\` prefix after `GameData\track\` - the same place the
+  `racer\work\` case strips its subdirectory - then accepts only the package's own stem and the three
+  sky extensions, and resolves the file by role, so `Sky\<id>.fsh` never picks up the circuit's
+  texture archive `<id>.fsh` and works whatever the declared file is called (the editor stages
+  `<id>_sky.fsh`, `<id>_sky.bin`, `<id>_sky.txt`).
+  - Engine evidence: the file layer rejected every remainder that still contained a backslash, so a
+    request below `GameData\Track\Sky\` could not be matched at all before this change, even when the
+    three files were present in the package.
+  - Pass-through: a stock sky (`Sky\alps.fsh`), a package that declares no sky group, a further
+    subdirectory, `..` and a colon all continue into the installation unchanged, so the engine's
+    `default.*` fallback and every stock circuit keep working.
+- [ ] 4.8 Verify manually in game: a package with the sky group renders its own sky instead of the red
+  default, and the startup or race trace shows the three sky files served from the package. Left
+  unchecked until the interactive run is recorded.
 
 ## 5. Acceptance
 

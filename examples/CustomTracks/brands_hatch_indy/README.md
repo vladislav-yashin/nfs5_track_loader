@@ -2,8 +2,9 @@
 
 This directory shows the layout of an installable circuit package. The `.crp`, `.fsh`, `.edg`,
 `.env`, `.map` and `.scn` files contain the text `placeholder resource for the package contract
-example`, and the two `.lsp` racing lines hold one header dword of `1` followed by zeroed points, so
-the directory has the shape of a valid package. The circuit is **not playable**.
+example`, the two `.lsp` racing lines hold one header dword of `1` followed by zeroed points, and the
+three `_sky` files are text placeholders for the optional sky group, so the directory has the shape of
+a valid package. The circuit is **not playable**.
 
 Check it with:
 

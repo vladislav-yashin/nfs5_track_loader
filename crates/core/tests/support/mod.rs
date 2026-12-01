@@ -135,6 +135,34 @@ pub fn manifest_json(id: &str, name: &str) -> String {
     )
 }
 
+/// A manifest document with the standard resources plus the given sky entries.
+pub fn manifest_json_with_sky(id: &str, name: &str, sky: &[(&str, &str)]) -> String {
+    let declared = sky
+        .iter()
+        .map(|(key, file)| format!("    \"{key}\": \"{file}\",\n"))
+        .collect::<String>();
+    format!(
+        r#"{{
+  "schema": 1,
+  "id": "{id}",
+  "name": "{name}",
+  "version": "1.0.0",
+  "author": "test",
+  "resources": {{
+{declared}    "geometry": "{id}.crp",
+    "textures": "{id}.fsh",
+    "edges": "{id}.edg",
+    "environment": "{id}.env",
+    "map": "{id}.map",
+    "start_forward": "{id}_fstart.scn",
+    "start_backward": "{id}_bstart.scn",
+    "racing_line_forward": "{id}0.lsp",
+    "racing_line_backward": "{id}1.lsp"
+  }}
+}}"#
+    )
+}
+
 /// A catalog containing a single circuit record.
 pub fn stock_with(stem: &str, name: &str) -> StockCatalogue {
     let mut record = vec![0_u8; RECORD_STRIDE];
