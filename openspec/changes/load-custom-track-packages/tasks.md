@@ -39,7 +39,8 @@
 - [ ] 5.1 Verify discovery, menu selection, race start and return for two independently installed packages on clean Enhanced with an existing profile, and confirm one package launch with the stock catalog restored afterwards.
 - [ ] 5.2 Verify that a broken or duplicate package is reported and leaves the other package and every stock circuit playable.
 - [ ] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
-- [ ] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
+- [x] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
+  - Verified on chain tip `b575101`: full `build.ps1` pass (fmt, workspace clippy host and i686 target, workspace tests, 32-bit release build, smoke), artifact identity recorded in `docs/release-notes.md`.
 
 ## Session handoff
 
