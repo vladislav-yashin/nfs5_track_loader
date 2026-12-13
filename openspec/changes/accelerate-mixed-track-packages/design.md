@@ -49,3 +49,23 @@ sample count. A private copy-on-write mutation of the last CRP byte was
 rejected. A separate overlapping-triangle fixture showed that alpha 10 did
 not occlude the farther surface, alpha 11 did, and an Opaque mesh using the
 same texture retained its previous treatment.
+
+### Scoped Enhanced gameplay evidence
+
+On an existing profile, loading the mixed-method test circuit and then the
+Opaque Brands Hatch reference in one process produced GPU composites on
+both circuits and 5,467 successful mirror submissions, with no crash in
+that run. The mixed test circuit used corrected local bounds for this
+transition. Two earlier transitions failed during allocation in the
+game's native track loader; a clean transition does not establish a fix
+for that allocator failure. The diagnostic arena expansion is excluded.
+
+On the same ASI, the later spatially packed mixed circuit reached 3,502
+successful GPU mirror submissions, and the player reported noticeably
+better driving smoothness. The mean of the per-window median intervals
+was 9.76 ms versus 34.84 ms in a different run of the bounds-only package.
+These are render-request intervals from unmatched driving windows, not
+a measured FPS comparison or a full gameplay acceptance matrix.
+
+Keep live validation open until the remaining camera, repeat-switch and
+native-fallback checks have been completed with the release candidate.
