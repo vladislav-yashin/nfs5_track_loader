@@ -55,6 +55,9 @@
   - Approach decided, see `design.md`: redirect the by-id lookups `0x004E06D0` and `0x00508CB0` and resolve the reserved title id and the `title + 0x28` selector id to loader-owned strings. Appending a synthetic locale pack to `0x00690714` is rejected because those entries are resource objects.
   - Confirmed in game 2026-12-01 on the working installation: the circuit list shows `Brands Hatch Indy` beside the fifteen stock circuits, no stock name is reused, and the startup log registers title `24257` and selector `24297`.
 
+- [x] 3.6 Register only missing package IDs in the loaded catalogue. Keep old duplicate rows and results intact and continue to populate the circuit list for every installed package.
+  - Tests cover a fresh catalogue, a new package alongside two older registrations with different capitalization and numeric IDs, a saved time and a restart. Both staged launches added two menu entries and zero saved rows.
+
 ## 4. Virtual file layer
 
 - [x] 4.1 Install `CreateFileA` redirects that map `GameData/Track/<track-id>*` to the package file set, folded case-insensitively, with containment checks and no redirect outside `GameData/Track`. The engine does not import `GetFileAttributesA`, so no attribute hook is needed.
@@ -98,8 +101,8 @@ The evidence below distinguishes staged checks from that sign-off.
   - The staged Enhanced startup registered two packages with a copied profile. The live installation registered three and ran Brands Hatch Indy. The removal check is recorded in 3.4.
 - [x] 5.2 Verify that a broken or duplicate package is reported and leaves the other package and every stock circuit playable.
   - The staged scan rejected the incomplete package, served the valid package and read all 15 stock test entries. Duplicate rejection passed the core tests.
-- [ ] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
-  - On 2026-12-13 the staged catalogue load left 447 of 448 files unchanged. The game appended one 1,192-byte record per installed package to `SaveData/nfs5.trk` even though both were already present. The first 44,104 bytes retained the original SHA-256. The profile grew to 46,488 bytes.
+- [x] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
+  - Before the fix, the game appended two duplicate rows at menu startup, increasing the copied profile from 44,104 to 46,488 bytes. On 2026-12-13 two staged Enhanced launches with the fix, first with tracing enabled and then disabled, preserved all 39 rows and all 448 file hashes including the original DX11 driver. The comparison covers menu startup with both packages already registered.
 - [x] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
   - The [single-ASI build](../../../docs/release-notes.md) passed formatting, host and i686 Clippy, workspace tests, 317 i686 tests and the passive loader check.
 - [x] 5.5 Visually confirm that Location Setup still displays available stock artwork with the missing-preview guard active.

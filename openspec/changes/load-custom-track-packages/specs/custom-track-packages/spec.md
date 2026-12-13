@@ -82,6 +82,12 @@ The loader SHALL list playable custom circuits alongside built-in circuits and s
 - **WHEN** a player with an existing profile adds a second compatible package
 - **THEN** both circuits are available after restart with the same ASI and the original GameData files remain intact
 
+#### Scenario: Restart with previously registered circuits
+
+- **WHEN** a player restarts with a package ID already present in the profile, even with different capitalization or a changed display name
+- **THEN** the loader SHALL keep all prior rows and results and SHALL NOT append another row for that ID
+- **AND** the circuit remains available once in the selection list
+
 #### Scenario: Open Location Setup without preview artwork
 
 - **WHEN** Location Setup is opened for an installed circuit whose front-end preview artwork is unavailable

@@ -1,6 +1,18 @@
 # Release notes
 
-## File tracing fix, 2026-12-13
+## Saved catalogue and file tracing fixes, 2026-12-13
+
+The loader now appends only missing package IDs to the loaded catalogue.
+It preserves previous duplicates and recorded times. On a copied Enhanced
+profile with Brands Hatch Indy and Small Race Track, two menu launches
+each loaded 39 saved rows, added zero rows and listed both packages.
+All 448 SHA-256 checks matched before and after each launch, with tracing
+enabled and disabled. A newly installed circuit can still add its first row.
+
+The staged x86 ASI is 4,675,072 bytes with SHA-256
+`433943f18ca86828f35233179259c20de566b8f6362b881f3cfa97cad7eb338c`.
+Formatting, host and i686 Clippy, host tests, all 319 i686 tests, release
+build, PE checks and both smoke runs passed.
 
 The loader preserves the Windows last-error status across resource tracing
 and renderer notifications. The x86 smoke check now attempts a conflicting

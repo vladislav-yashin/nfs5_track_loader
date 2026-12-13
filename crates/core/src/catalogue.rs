@@ -69,6 +69,25 @@ pub fn encode_record_with_type(
     record
 }
 
+/// Select registrations absent from the loaded profile. Discovery has already
+/// rejected duplicate package IDs. The menu still needs the full package list.
+#[must_use]
+pub fn missing_catalogue_records<'a>(catalogue: &[u8], packages: &'a [Vec<u8>]) -> Vec<&'a [u8]> {
+    let rows = catalogue.as_chunks::<RECORD_STRIDE>().0;
+    packages
+        .iter()
+        .map(Vec::as_slice)
+        .filter(|record| record.len() == RECORD_STRIDE)
+        .filter(|record| {
+            let stem = resource_stem(record);
+            !stem.is_empty()
+                && !rows
+                    .iter()
+                    .any(|row| resource_stem(row).eq_ignore_ascii_case(stem))
+        })
+        .collect()
+}
+
 /// Updates the type word in loaded records belonging to the installed packages.
 /// Earlier registrations can use another title or numeric ID for the same stem.
 pub fn refresh_catalogue_track_types(catalogue: &mut [u8], packages: &[Vec<u8>]) -> usize {
@@ -213,6 +232,40 @@ mod tests {
             ),
             SLOT_EMPTY_TIME
         );
+    }
+
+    #[test]
+    fn existing_duplicates_and_times_survive_registration_of_a_new_package() {
+        let mut old = encode_record(3, 5, "Demo_Track", "Old Name");
+        old[SLOT_FIRST + SLOT_TIME..SLOT_FIRST + SLOT_TIME + 4]
+            .copy_from_slice(&7654_u32.to_le_bytes());
+        let duplicate = encode_record(4, 6, "DEMO_TRACK", "Another Name");
+        let original = [old, duplicate].concat();
+        let packages = [
+            encode_record(7, 9, "demo_track", "New Title"),
+            encode_record(3, 5, "demo", "New Track"),
+        ];
+        let mut catalogue = original.clone();
+        let pending = missing_catalogue_records(&catalogue, &packages);
+        assert_eq!(pending, [packages[1].as_slice()]);
+        for record in pending {
+            catalogue.extend_from_slice(record);
+        }
+        assert_eq!(&catalogue[..original.len()], &original);
+        assert!(missing_catalogue_records(&catalogue, &packages).is_empty());
+    }
+
+    #[test]
+    fn fresh_registrations_are_added_in_discovery_order_only_once() {
+        let mut catalogue = encode_record(1, 2, "stock", "Stock");
+        let packages = [
+            encode_record(2, 20, "a", "First"),
+            encode_record(3, 30, "b", "Second"),
+        ];
+        let pending = missing_catalogue_records(&catalogue, &packages);
+        assert_eq!(pending, [packages[0].as_slice(), packages[1].as_slice()]);
+        catalogue.extend(pending.concat());
+        assert!(missing_catalogue_records(&catalogue, &packages).is_empty());
     }
 
     #[test]

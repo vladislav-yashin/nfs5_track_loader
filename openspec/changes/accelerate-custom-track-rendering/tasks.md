@@ -18,6 +18,6 @@ startup, the reference FSH and D3D11 readbacks.
 - [x] 2.2 Verify two packages, opt-out, a stock race and a return to the first package in one session with an existing profile. Check fallback on an unsupported driver.
   - The player signed off on the manual checks on 2026-12-13 after repeated gameplay. The D3D11 harness independently covered package switches and opt-out. The retained single-ASI race log covers one HD circuit.
 - [ ] 2.3 Document the matched baseline and accelerated two-lap measurements, the 60 mean FPS gate and P1-P6 results from the acceptance procedure.
-  - Manual gameplay and visual checks were accepted. No matched lap timings were provided. The per-resource in-game trace for P5 and file hashes for P4 are separate from visual acceptance.
+  - P2, P3 and P6 have player sign-off. For P4, all 448 hashes matched across two staged menu launches (loader task 5.3). The 13-role x86 routing test supplements P5. No matched two-lap timings for P1, full-run hash comparison for P4 or complete in-race resource trace for P5 were supplied.
 - [x] 2.4 During the visual checks for P2 and P3, verify transparency, sky, depth, fog, mirror orientation and alignment of both views in cockpit and bumper cameras, including transitions to native drawing.
   - Accepted by the player on 2026-12-13. No new visual run was requested.

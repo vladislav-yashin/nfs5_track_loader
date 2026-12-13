@@ -26,8 +26,8 @@ pub mod visibility;
 
 pub use catalogue::{
     FIRST_PACKAGE_TITLE, LABEL_SPAN, LabelIds, SELECTOR_OFFSET, encode_record,
-    encode_record_with_type, next_free_number, next_free_title, plan_labels,
-    refresh_catalogue_track_types,
+    encode_record_with_type, missing_catalogue_records, next_free_number, next_free_title,
+    plan_labels, refresh_catalogue_track_types,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use discover::{Discovery, DiscoveryOptions, RejectedPackage, discover};

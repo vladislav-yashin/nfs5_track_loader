@@ -2,10 +2,10 @@
 //!
 //! Two call sites are redirected:
 //!
-//! * after `FUN_004fae20` loads the installation catalogue, the loader appends one
-//!   record per package to the table at `0x00691CE8` so results and lookups can
+//! * after `FUN_004fae20` loads the catalogue, the loader appends one
+//!   record per missing package to the table at `0x00691CE8` so results and lookups can
 //!   resolve the circuit;
-//! * before `FUN_004fbc10` builds the front-end rows, the loader appends the same
+//! * before `FUN_004fbc10` builds the front-end rows, the loader appends all package
 //!   records to the filtered vector at `0x00691D00` so the circuit is listed.
 //!
 //! Records are allocated with the game's own allocators and pushed with the game's
@@ -15,7 +15,9 @@ use core::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nfs5_custom_tracks_core::refresh_catalogue_track_types;
+use nfs5_custom_tracks_core::{
+    RECORD_STRIDE, missing_catalogue_records, refresh_catalogue_track_types,
+};
 
 use crate::log;
 use crate::patch;
@@ -39,8 +41,6 @@ mod link {
     /// `call FUN_004fbc10` at the end of `FUN_004fb750`.
     pub const SITE_BUILD_ROWS: usize = 0x004F_BA67;
 }
-
-const RECORD_STRIDE: usize = 0x4A8;
 
 type AllocBlockFn = unsafe extern "C" fn(u32, u32, *const u8) -> *mut u8;
 type AllocRecordFn = unsafe extern "C" fn(u32, u32) -> *mut u8;
@@ -139,12 +139,18 @@ unsafe extern "C" fn before_build_rows() {
 unsafe fn append_to_catalogue() {
     let count = unsafe { patch::read_u32(at(link::CATALOGUE_COUNT)) } as usize;
     let table = unsafe { patch::read_u32(at(link::CATALOGUE_TABLE)) } as usize;
-    let pending = records().len();
     if table == 0 || count == 0 {
         log::warn("catalogue table is empty; records not injected");
         return;
     }
 
+    if count > (isize::MAX as usize / RECORD_STRIDE).saturating_sub(records().len()) {
+        log::error("catalogue exceeds the addressable size");
+        return;
+    }
+    let loaded = unsafe { core::slice::from_raw_parts(table as *const u8, count * RECORD_STRIDE) };
+    let missing = missing_catalogue_records(loaded, records());
+    let pending = missing.len();
     let size = (count + pending) * RECORD_STRIDE;
     let alloc: AllocBlockFn = unsafe { core::mem::transmute(at(link::ALLOC_BLOCK)) };
     let block = unsafe { alloc(size as u32, 0, at(link::TRACKS_TAG) as *const u8) };
@@ -153,16 +159,16 @@ unsafe fn append_to_catalogue() {
         return;
     }
 
-    unsafe { core::ptr::copy_nonoverlapping(table as *const u8, block, count * RECORD_STRIDE) };
-    let loaded_records = unsafe { core::slice::from_raw_parts_mut(block, count * RECORD_STRIDE) };
+    unsafe { core::ptr::copy_nonoverlapping(loaded.as_ptr(), block, loaded.len()) };
+    let loaded_records = unsafe { core::slice::from_raw_parts_mut(block, loaded.len()) };
     let updated = refresh_catalogue_track_types(loaded_records, records());
     if updated != 0 {
         log::info(format!(
             "track type refreshed in {updated} saved catalogue record(s)"
         ));
     }
-    let mut offset = count * RECORD_STRIDE;
-    for record in records() {
+    let mut offset = loaded.len();
+    for record in missing {
         unsafe { core::ptr::copy_nonoverlapping(record.as_ptr(), block.add(offset), record.len()) };
         offset += RECORD_STRIDE;
     }
@@ -175,7 +181,7 @@ unsafe fn append_to_catalogue() {
         patch::write_u32(at(link::CATALOGUE_COUNT), (count + pending) as u32);
     }
     log::info(format!(
-        "catalogue extended: {count} built-in + {pending} package record(s)"
+        "catalogue extended: {count} loaded + {pending} new package record(s)"
     ));
 }
 

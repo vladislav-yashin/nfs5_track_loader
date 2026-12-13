@@ -149,13 +149,19 @@ installation and the engine fallback applies; a stock name such as `Sky\alps.fsh
 package. The layer had to change because it rejected every remainder that still contained a backslash,
 so the sky was unreachable even when the files were present.
 
-### Catalog records are appended in memory
+### Reuse loaded registrations and append missing packages in memory
 
 The catalog is parsed once by `FUN_004fae20` into a game-heap block; the count and pointer are the
 globals `0x00691C94` and `0x00691CE8` (with `0x00691C90` freed at shutdown). After that function
 returns, the loader allocates `(count + added) * 0x4A8` with the game allocator (`FUN_0059ecb0`),
-copies the stock records, appends one normalized record per package, and publishes the new pointer
-and count. The stock block is retained until shutdown so no live reference dangles.
+copies all loaded records, appends one normalized record per missing package and publishes the new
+pointer and count. The original block is retained until shutdown so no live reference dangles.
+
+The game can load previous registrations from `SaveData/nfs5.trk` and write the table back at
+menu startup. Match the package ID against the complete resource stem ignoring ASCII case.
+Keep every saved row in order, including duplicates from earlier builds, and preserve result
+slots. Only the existing track type refresh can change a matching row. The filtered menu list
+still receives each installed package once, even when the saved table needs no new rows.
 
 A record carries: numeric id at `+0x00`, front-end label id at `+0x04`, resource stem at `+0x08`,
 short names at `+0x30`/`+0x44`/`+0x58`, category flags at `+0x6C`/`+0x6E`, and 8 result slots of
