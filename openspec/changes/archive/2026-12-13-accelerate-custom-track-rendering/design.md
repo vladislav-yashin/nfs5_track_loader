@@ -20,7 +20,7 @@ The loader serves compatible HD textures only while the renderer is armed.
 Keep the earlier dispatch experiments off the integrated path. An unsupported
 driver, package or camera continues through native rendering.
 
-The [archived prototype](../archive/2026-12-13-prototype-external-track-backend/design.md)
+The [archived prototype](../2026-12-13-prototype-external-track-backend/design.md)
 records how the camera guards, mapping checks and texture conversion were
 developed. Its two-ASI sessions are historical evidence. The integrated ASI
 has its own live acceptance results in `tasks.md`.
@@ -32,7 +32,7 @@ representative circuit. Check the session log for the selected package and accel
 draws in both views. Keep visual correctness, fallback, resource routing and file
 integrity checks separate from the player's assessment of frame rate.
 
-The [optional benchmark](../../../docs/rendering-acceptance.md) supports investigation
+The [optional benchmark](../../../../docs/rendering-acceptance.md) supports investigation
 of regressions. Use 60 mean FPS as a reference target. Neither a timed two-lap run
 nor a comparison with native rendering is required for acceptance. Report a numerical
 FPS result only when measured. Keep captures under `.local/references/accelerate-rendering/`.
@@ -637,7 +637,7 @@ independently authored.
 
 The early static-world experiments below used the November 27–28 results as
 a measurement reference. The integrated renderer instead uses the authorized
-prototype described in [renderer provenance](../../../docs/renderer-provenance.md).
+prototype described in [renderer provenance](../../../../docs/renderer-provenance.md).
 
 - The PresentMon captures for Brands Hatch recorded approximately 16.5 FPS
   initially, 31.5 after the driver-side batching stage, and 41.4 after the

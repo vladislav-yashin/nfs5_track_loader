@@ -104,6 +104,6 @@ The evidence below distinguishes staged checks from that sign-off.
 - [x] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
   - Before the fix, the game appended two duplicate rows at menu startup, increasing the copied profile from 44,104 to 46,488 bytes. On 2026-12-13 two staged Enhanced launches with the fix, first with tracing enabled and then disabled, preserved all 39 rows and all 448 file hashes including the original DX11 driver. The comparison covers menu startup with both packages already registered.
 - [x] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
-  - The [single-ASI build](../../../docs/release-notes.md) passed formatting, host and i686 Clippy, workspace tests, 317 i686 tests and the passive loader check.
+  - The [single-ASI build](../../../../docs/release-notes.md) passed formatting, host and i686 Clippy, workspace tests, 317 i686 tests and the passive loader check.
 - [x] 5.5 Visually confirm that Location Setup still displays available stock artwork with the missing-preview guard active.
   - The player accepted the visual check. The x86 regression covers both the normal and missing-preview branches, including stack cleanup and the next carousel index.

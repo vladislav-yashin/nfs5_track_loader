@@ -95,10 +95,10 @@ it frees its own. `SaveData\nfs5.trk` is never redirected or rewritten by the lo
 The loader validates the executable against the verified USA v3.5 build (timestamp `0x393C2E8F`,
 image size `0x002E3000`) and disables itself on any other build instead of patching unknown code.
 
-## Proposed changes
+## OpenSpec specifications
 
-- [Load custom track packages](openspec/changes/load-custom-track-packages/proposal.md)
-- [Persist custom-track records](openspec/changes/persist-custom-track-records/proposal.md)
-- [Accelerate custom-track rendering](openspec/changes/accelerate-custom-track-rendering/proposal.md)
+- [Custom track packages](openspec/specs/custom-track-packages/spec.md)
+- [Custom track records](openspec/specs/custom-track-records/spec.md)
+- [Custom track rendering](openspec/specs/custom-track-rendering/spec.md)
 
 See [AGENTS.md](AGENTS.md) for workflow and provenance rules.

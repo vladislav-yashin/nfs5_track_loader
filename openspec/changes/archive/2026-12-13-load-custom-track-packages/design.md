@@ -8,7 +8,7 @@ resource through the Win32 file layer as `GameData/Track/<stem>.<ext>`.
 Research for this change is recorded in `.local/references/spike-track-catalogue/` and summarized
 under "Decisions". The anchors below were verified against the USA PC v3.5 executable
 (timestamp `0x393C2E8F`, image size `0x002E3000`) and cross-checked against public reference
-material. The renderer has separate [provenance](../../../docs/renderer-provenance.md).
+material. The renderer has separate [provenance](../../../../docs/renderer-provenance.md).
 
 ## Goals / Non-Goals
 

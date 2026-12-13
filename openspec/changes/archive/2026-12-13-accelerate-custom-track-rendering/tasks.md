@@ -7,7 +7,7 @@
 - [x] 1.3 Verify package selection, native opt-out and HD texture handling with the combined build and staged fixtures.
 - [x] 1.4 Verify the deployed ASI matches the release build and the separate prototype is inactive.
 
-The 2026-12-13 [build checks](../../../docs/release-notes.md) cover staged
+The 2026-12-13 [build checks](../../../../docs/release-notes.md) cover staged
 startup, the reference FSH and D3D11 readbacks.
 
 ## 2. In-game acceptance
