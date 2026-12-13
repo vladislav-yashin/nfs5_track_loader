@@ -1,3 +1,8 @@
+## Scope of the prototype
+
+The separate ASI was a test configuration. The single-ASI integration
+and release acceptance belong to `accelerate-custom-track-rendering`.
+
 ## Why
 
 The working local renderer proved that early custom-track dispatch can avoid
@@ -20,6 +25,6 @@ that the installed stock driver stay intact.
 
 ## Out of Scope
 
-Distribution, license integration, merging this direct port into the
-independent loader, changing stock game assets, and replacing the driver
+Distribution, license integration, integrating this prototype into the
+shipping loader, changing stock game assets, and replacing the driver
 file are out of scope.

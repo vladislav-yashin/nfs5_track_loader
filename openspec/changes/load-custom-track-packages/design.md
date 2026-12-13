@@ -8,14 +8,14 @@ resource through the Win32 file layer as `GameData/Track/<stem>.<ext>`.
 Research for this change is recorded in `.local/references/spike-track-catalogue/` and summarized
 under "Decisions". The anchors below were verified against the USA PC v3.5 executable
 (timestamp `0x393C2E8F`, image size `0x002E3000`) and cross-checked against public reference
-material; no third-party implementation code is reused.
+material. The renderer has separate [provenance](../../../docs/renderer-provenance.md).
 
 ## Goals / Non-Goals
 
 - Define the shared package contract and register playable custom circuits from `CustomTracks/`.
 - This change covers the capability defined in its delta spec.
 - Keep the game installation read-only: no catalog, locale, record or resource file is edited.
-- Keep the loader independent: it does not depend on Open Unleashed or on the editor's internals.
+- Keep package discovery and registration independent of renderer availability and editor internals.
 
 ## Decisions
 
@@ -277,10 +277,8 @@ Every check runs on a copy of the installation, never on the fixture:
 - Anchors and layout facts come from the USA v3.5 executable under test, verified against the
   clean installation and the editor's staged file set.
 - The public NFS5 Enhanced sources (GPL-3.0) and the public NFS5 reverse-engineering notes were
-  used as reference material only, to cross-check hook sites and file-layer behavior. No source,
-  trampoline or hooking code is copied or ported; the loader is authored independently.
-- The earlier experimental renderer artifacts stay out of this change and are not an implementation
-  template.
+  used to cross-check the package loader's hook sites and file-layer behavior.
+- The linked renderer is covered by `accelerate-custom-track-rendering`.
 
 ## Risks / Trade-offs
 

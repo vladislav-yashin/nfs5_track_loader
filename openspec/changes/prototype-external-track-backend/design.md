@@ -2,7 +2,7 @@
 
 The earlier validated renderer is the provenance for the track dispatch,
 Rust rendering, and compositing. The new proof uses local assets and
-requires explicit opt-in. The independent implementation stays separate.
+requires explicit opt-in. The later single-ASI integration is tracked separately in `accelerate-custom-track-rendering`.
 
 ## Decisions
 
@@ -31,7 +31,7 @@ requires explicit opt-in. The independent implementation stays separate.
   native prefix can still hand off to the GPU after the camera passes the
   existing checks, and each previously drawn descriptor is excluded from
   the GPU selection.
-- Keep the prototype code and test artifacts in a private local staging
+- Keep the original standalone prototype and test artifacts in a private staging
   area. The existing renderer DLL is a local fixture, not a distributable.
 - The loader owns package preference and selects the CRP and FSH together
   as one snapshot after a successful package geometry open. Opening stock

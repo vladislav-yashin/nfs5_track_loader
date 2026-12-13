@@ -1,4 +1,4 @@
-﻿## 1. Research spike and hook anchors
+## 1. Research spike and hook anchors
 
 - [x] 1.1 Locate the catalog load, the availability scan, the per-mode track list and the file open path in USA v3.5; record functions, globals and record layout in `.local/references/spike-track-catalogue/README.md`.
 - [x] 1.2 Confirm the `0x4A8`-byte record layout against `FEData/Data/nfs5.trk` and against the file set the editor stages into `GameData/Track`.
@@ -47,20 +47,20 @@
 - [x] 3.1 Add a 32-bit `cdylib` workspace with `InitializeASI`, executable timestamp and image-size guard, configuration file, startup log and no work inside `DllMain`.
 - [x] 3.2 Run discovery at initialization and log one summary line per package with its validation state.
 - [x] 3.3 Append validated packages to the in-memory catalog after `FUN_004fae20` returns, using the game allocator and the count/pointer globals, and to the filtered list before `FUN_004fbc10` builds the rows; verify the stock records are unchanged and the appended records survive a race and return to the menu.
-  - Implemented and confirmed in game: `brands_hatch_indy` appears as an extra row in the circuit list, and the stock circuits are unchanged. Its label still resolves to the built-in `Not Found` text until 3.5.
+  - Implemented and confirmed in game: `brands_hatch_indy` appears as an extra row in the circuit list, and the stock circuits are unchanged. Label verification is recorded under 3.5.
   - Confirmed 2026-12-01: the record survived a full race and the return to the menu - the same session shows a second race load of the package at 17.39 s after the first at 11.79 s, and the stock records are unchanged.
 - [ ] 3.4 Append `<track-id>.crp` to the availability scan result; verify a package appears in the menu beside stock circuits and that removing it restores the stock list.
   - Implemented (`track-scan=true` in the startup log); the package row appears beside the stock circuits.
   - Remaining: removing the package restores the stock list.
 - [x] 3.5 Append the package display name to the loaded front-end string table (title and selector ids) without editing `festrings.loc`; verify the circuit list shows the manifest name and a stock circuit name is never reused.
   - Approach decided, see `design.md`: redirect the by-id lookups `0x004E06D0` and `0x00508CB0` and resolve the reserved title id and the `title + 0x28` selector id to loader-owned strings. Appending a synthetic locale pack to `0x00690714` is rejected because those entries are resource objects.
-  - Confirmed in game 2026-12-01 on the working installation: the circuit list shows `Brands Hatch Indy` beside the fifteen stock circuits, no stock name is reused, and the startup log registers title `24257` and selector `24297`. The selector and race screens were not reached because the race start fails in the pack stage (see 4.2).
+  - Confirmed in game 2026-12-01 on the working installation: the circuit list shows `Brands Hatch Indy` beside the fifteen stock circuits, no stock name is reused, and the startup log registers title `24257` and selector `24297`.
 
 ## 4. Virtual file layer
 
 - [x] 4.1 Install `CreateFileA` redirects that map `GameData/Track/<track-id>*` to the package file set, folded case-insensitively, with containment checks and no redirect outside `GameData/Track`. The engine does not import `GetFileAttributesA`, so no attribute hook is needed.
 - [ ] 4.2 Verify that every resource class is served from the package (geometry, textures, edges, environment, map, both start scenes, camera scene) and that a missing package file falls back to the stock path or fails visibly.
-  - Observed 2026-12-01 on the working installation: the circuit list and selection work, but starting a race raises the engine dialog `FILE_loadpack - unable to unpack file` (`real/cmn/loadpack.c:146`). The level-1 loader log shows the file layer installed (`CreateFileA=true, track-scan=true`) and no loader error before the failure; the next evidence is a trace-level run that names the serving layer per resource (see 4.3).
+  - The initial forward race failed with `FILE_loadpack - unable to unpack file` (`real/cmn/loadpack.c:146`). The forward race now starts (4.6). Complete resource tracing remains open.
 - [ ] 4.3 Confirm the composition with NFS5 Enhanced's own gameplay redirect on the same imports, including a trace log that names the serving layer.
 - [x] 4.4 Cover `FindFirstFileA`/`FindNextFileA` when task 1.4 shows that the engine enumerates packaged `*.scn` or `*.crp` files.
 - [x] 4.5 Serve the racing lines from the package: map `GameData\Track\racer\work\<id>0.lsp` and
@@ -103,21 +103,3 @@
   - Verified on chain tip `b575101`: full `build.ps1` pass (fmt, workspace clippy host and i686 target, workspace tests, 32-bit release build, smoke), artifact identity recorded in `docs/release-notes.md`.
 - [ ] 5.5 Confirm Location Setup accepts a package without preview artwork and still displays stock artwork.
   - The x86 regression test verifies the normal continuation and the null-result branch, including stack cleanup and the next carousel index. Startup in a staging copy confirmed that the verified splice installs. The player confirmed that Location Setup opens for Brands Hatch Indy. Visual verification of stock artwork with the guard installed is still pending.
-
-## Session handoff
-
-- Next step is 3.5: implement the two display-name hooks (`0x004E06D0`, `0x00508CB0`) as described in
-  `design.md`, register `title` and `title + 0x28` for every package, and log one line per registered
-  id. Note that the current identity planner increments the numeric id and the title id by one per
-  package, so a long package list could make one package's title collide with another package's
-  selector id; allocate both ids per package and cover it with a test.
-- After 3.5, one interactive launch should confirm the list label, then continue with 3.3 (race start
-  and return), 3.4 (removal restores the stock list) and 4.2 (every resource class served).
-- The intro movie does not advance without player input, so every menu verification needs a manual
-  launch and a video skip.
-- Verification build: `dist/nfs5_custom_tracks.asi` is copied to the game directory, and
-  `CustomTracks/brands_hatch_indy/` is installed there. Crash dumps are read from
-  `nfs5_enhanced_crashdump.dmp` (stream type 6, `ExceptionAddress` at `stream_rva + 24`).
-- The repository has no commits yet; the workspace is untracked, and private notes stay under
-  `.local/`.
-

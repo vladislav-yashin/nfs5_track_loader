@@ -7,10 +7,10 @@ Enhanced. The Porsche Track Editor distribution profile packages circuits for th
 
 - Package contract (schema 1), discovery and validation are implemented and checked by a headless
   command.
-- The 32-bit ASI skeleton loads through Ultimate ASI Loader, verifies the executable, discovers
-  packages and writes a startup log.
-- Catalog, string-table and file-layer hooks are not implemented yet, so a package is discovered but
-  not yet listed or playable.
+- A single 32-bit `nfs5_custom_tracks.asi` registers package names and catalogue entries,
+  serves track resources and optionally accelerates eligible packages on the original DX11 driver.
+  See [renderer provenance](docs/renderer-provenance.md) and the
+  [acceptance procedure](docs/rendering-acceptance.md).
 
 ## Repository layout
 
@@ -42,7 +42,7 @@ reads files; it never writes to an installation.
 .\build.ps1
 ```
 
-The script needs a 32-bit MinGW-w64 `bin` directory on `PATH` (the GNU host toolchain and the 32-bit
+The script needs a 32-bit MinGW-w64 `bin` directory with GCC and C++20 G++ (POSIX threads) on `PATH` (the GNU host toolchain and the 32-bit
 target both use it). It runs formatting, Clippy, the workspace tests, builds the
 `i686-pc-windows-gnu` release, checks that the image is 32-bit and exports `InitializeASI`, then
 loads the result in a 32-bit process and verifies the discovery log. It never starts the game.
@@ -51,7 +51,16 @@ Output: `dist/nfs5_custom_tracks.asi`.
 
 ## Runtime files
 
-Both live next to `Porsche.exe` and are optional:
+Install only `nfs5_custom_tracks.asi` from this project next to `Porsche.exe`.
+Keep Enhanced and the original driver in place. If upgrading from the two-module
+prototype, move `nfs5_external_track.asi` out of the game directory before starting.
+Its old INI is unused. Set `AccelerateRendering = 1` under `[Loader]` in
+`nfs5_custom_tracks.ini` to enable the integrated renderer (default off).
+A package can opt out with `"accelerate_rendering": false`.
+The original FSH remains the GPU input. Large or rectangular textures can use
+a temporary, size-limited view for native rendering.
+
+Optional runtime files live next to the executable.
 
 - `nfs5_custom_tracks.ini` — `Enabled` (`1`/`0`), `LogLevel` (`0` trace, `1` info, `2` warnings,
   `3` errors, `4` silent) and `InjectCatalogue` (`1`/`0`, the catalogue and circuit-list injection).
@@ -60,7 +69,7 @@ Both live next to `Porsche.exe` and are optional:
 
 ### File layer
 
-The loader patches three imports of `Porsche.exe` and never rewrites game code:
+The file layer intercepts the following calls in memory. The executable on disk stays unchanged.
 
 | Import | Effect |
 | --- | --- |
@@ -92,4 +101,4 @@ image size `0x002E3000`) and disables itself on any other build instead of patch
 - [Persist custom-track records](openspec/changes/persist-custom-track-records/proposal.md)
 - [Accelerate custom-track rendering](openspec/changes/accelerate-custom-track-rendering/proposal.md)
 
-See [AGENTS.md](AGENTS.md) for workflow and independent implementation rules.
+See [AGENTS.md](AGENTS.md) for workflow and provenance rules.

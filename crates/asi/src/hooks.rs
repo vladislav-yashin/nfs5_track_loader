@@ -38,7 +38,7 @@ pub(crate) struct RenderPackagePaths {
 
 /// Returns one snapshot of the loader's current eligible package. Both paths
 /// are zero-terminated and remain allocated for the lifetime of the ASI.
-/// A separate backend must still verify that its draw belongs to the mapping.
+/// The linked renderer verifies each draw against the live mapping.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn NFS5TrackRenderPackageV1(out: *mut RenderPackagePaths) -> i32 {
     if out.is_null() {
@@ -139,28 +139,6 @@ fn original_create_file_a() -> CreateFileAFn {
     unsafe { core::mem::transmute(ORIGINAL_CREATE_FILE_A.load(Ordering::SeqCst)) }
 }
 
-fn external_texture_view_armed() -> bool {
-    unsafe extern "system" {
-        fn GetModuleHandleA(name: *const u8) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-    }
-    unsafe {
-        let module = GetModuleHandleA(c"nfs5_external_track.asi".as_ptr().cast());
-        if module.is_null() {
-            return false;
-        }
-        let entry = GetProcAddress(
-            module,
-            c"NFS5ExternalTrackNativeTextureViewV1".as_ptr().cast(),
-        );
-        if entry.is_null() {
-            return false;
-        }
-        let armed: extern "C" fn() -> i32 = core::mem::transmute(entry);
-        armed() != 0
-    }
-}
-
 unsafe extern "system" fn create_file_hook(
     name: *const u8,
     desired_access: u32,
@@ -208,7 +186,7 @@ unsafe extern "system" fn create_file_hook(
                     .last_chunk::<4>()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case(b".fsh"))
                 && files.permits_texture_view(&id, &path)
-                && external_texture_view_armed()
+                && crate::package_renderer::armed()
             {
                 match crate::track_fsh::native_texture_view(&path) {
                     Ok(Some(file)) => {

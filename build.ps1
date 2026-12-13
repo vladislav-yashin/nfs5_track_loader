@@ -7,8 +7,9 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Push-Location $root
 try {
-    if (-not (Get-Command i686-w64-mingw32-gcc.exe -ErrorAction SilentlyContinue)) {
-        throw 'Add the 32-bit MinGW-w64 bin directory to PATH before building.'
+    if (-not (Get-Command i686-w64-mingw32-gcc.exe -ErrorAction SilentlyContinue) -or
+        -not (Get-Command 'i686-w64-mingw32-g++.exe' -ErrorAction SilentlyContinue)) {
+        throw 'Add 32-bit MinGW-w64 with GCC and G++ to PATH before building.'
     }
 
     & cargo fmt --all -- --check
@@ -16,6 +17,9 @@ try {
 
     & cargo clippy --workspace --all-targets --locked -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw 'Clippy failed.' }
+
+    & cargo clippy --workspace --all-targets --locked --target i686-pc-windows-gnu -- -D warnings
+    if ($LASTEXITCODE -ne 0) { throw '32-bit Clippy failed.' }
 
     & cargo test --workspace --locked
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
@@ -36,8 +40,11 @@ try {
     if (-not ($dump -match 'pei-i386')) {
         throw 'The loader is not a 32-bit PE image.'
     }
-    if (-not ($dump -match '\bInitializeASI\b')) {
-        throw 'The loader does not export InitializeASI.'
+    if (@($dump -match '\bInitializeASI\b').Count -ne 1) {
+        throw 'Expected one InitializeASI export.'
+    }
+    if ($dump -match 'DLL Name:\s+(libstdc\+\+|libgcc|libwinpthread|nfs5[-_])') {
+        throw 'The ASI requires a separate compiler runtime or renderer.'
     }
 
     # Passive smoke test: load the ASI in a 32-bit process, call the export and

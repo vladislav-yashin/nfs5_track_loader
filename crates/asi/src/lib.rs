@@ -21,6 +21,8 @@ mod inject;
 #[cfg(target_arch = "x86")]
 mod location_setup;
 mod log;
+#[cfg(any(target_arch = "x86", test))]
+mod package_renderer;
 #[cfg(target_arch = "x86")]
 mod patch;
 #[cfg(any(target_arch = "x86", test))]
@@ -193,57 +195,19 @@ fn install_game_layer(
         log::error("package resources cannot be served without the CreateFileA hook");
     }
 
-    let acceleration = render::Acceleration {
-        enabled: config.accelerate_rendering,
-        plugin: config.renderer_plugin.clone(),
-        page: config.acceleration_page,
-        trace: config.material_trace,
-        executable_verified,
-    };
-    if executable_verified && config.native_projection_simd && !config.accelerate_rendering {
-        unsafe { render::projection_batch::install() };
+    if config.accelerate_rendering {
+        package_renderer::install(config, executable_verified, installed.create_file);
+    } else {
+        install_diagnostics(module, config, executable_verified);
     }
-    // Keep diagnostics and alternate rasterization mutually exclusive.
-    if executable_verified
-        && (config.native_append_shadow || config.native_append_fast || config.native_append_ab)
-        && !config.accelerate_rendering
-        && !config.material_trace
-    {
-        unsafe {
-            render::append_shadow::install(
-                (config.native_append_fast || config.native_append_ab)
-                    && !config.native_append_shadow,
-                config.native_append_ab && !config.native_append_shadow,
-            )
-        };
-    } else if executable_verified
-        && config.native_mesh_profile
-        && !config.accelerate_rendering
-        && !config.material_trace
-    {
-        unsafe { render::mesh_profile::install() };
-    } else if executable_verified && config.pre_gather_trace && !config.accelerate_rendering {
-        unsafe { render::mapped_track::install(module) };
-        unsafe { render::pass_trace::install() };
-        unsafe { render::transform_trace::install() };
-        render::stock_preview::configure(
-            config.stock_vertex_preview,
-            config.stock_vertex_before_append,
-        );
-        unsafe { render::target_trace::install() };
-        unsafe { render::pre_gather::install() };
+    if !executable_verified {
+        return;
     }
-    if render::install(module, &acceleration) {
-        log::info(
-            "accelerated rendering path installed; the dispatch table is rewritten when it verifies",
-        );
-    }
-
     if !config.inject_catalogue {
         log::info("catalogue injection disabled by configuration");
         return;
     }
-    if executable_verified && !injection.records.is_empty() {
+    if !injection.records.is_empty() {
         match unsafe { location_setup::install(module) } {
             Ok(()) => log::info("Location Setup missing-preview guard installed"),
             Err(error) => log::error(format!(
@@ -261,6 +225,54 @@ fn install_game_layer(
         "front-end names registered: circuit list={}, selector={}",
         named.global, named.pack
     ));
+}
+
+#[cfg(target_arch = "x86")]
+fn install_diagnostics(
+    module: *mut core::ffi::c_void,
+    config: &config::Config,
+    executable_verified: bool,
+) {
+    let acceleration = render::Acceleration {
+        enabled: false,
+        plugin: config.renderer_plugin.clone(),
+        page: config.acceleration_page,
+        trace: config.material_trace,
+        executable_verified,
+    };
+    if executable_verified && config.native_projection_simd {
+        unsafe { render::projection_batch::install() };
+    }
+    // Keep diagnostics and alternate rasterization mutually exclusive.
+    if executable_verified
+        && (config.native_append_shadow || config.native_append_fast || config.native_append_ab)
+        && !config.material_trace
+    {
+        unsafe {
+            render::append_shadow::install(
+                (config.native_append_fast || config.native_append_ab)
+                    && !config.native_append_shadow,
+                config.native_append_ab && !config.native_append_shadow,
+            )
+        };
+    } else if executable_verified && config.native_mesh_profile && !config.material_trace {
+        unsafe { render::mesh_profile::install() };
+    } else if executable_verified && config.pre_gather_trace {
+        unsafe { render::mapped_track::install(module) };
+        unsafe { render::pass_trace::install() };
+        unsafe { render::transform_trace::install() };
+        render::stock_preview::configure(
+            config.stock_vertex_preview,
+            config.stock_vertex_before_append,
+        );
+        unsafe { render::target_trace::install() };
+        unsafe { render::pre_gather::install() };
+    }
+    if render::install(module, &acceleration) {
+        log::info(
+            "accelerated rendering path installed; the dispatch table is rewritten when it verifies",
+        );
+    }
 }
 
 #[cfg(not(target_arch = "x86"))]

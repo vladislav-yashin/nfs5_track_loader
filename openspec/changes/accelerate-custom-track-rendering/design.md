@@ -9,7 +9,20 @@ Detailed custom circuits can lose substantial frame rate through the original re
 
 ## Decisions
 
-Depends on `load-custom-track-packages`. Require independently authored implementation. Use observed output and measured frame rates as acceptance references. Document the supported settings and repeatable benchmark procedure.
+Depends on `load-custom-track-packages`. The single-ASI design below supersedes the earlier independent implementation plan. Use observed output and measured frame rates as acceptance references. Document the supported settings and repeatable benchmark procedure.
+
+### Single ASI integration (2026-12-13)
+
+Link the package renderer from the external prototype into the x86 loader.
+Only the loader owns initialization, configuration and package selection.
+The renderer consumes the selected geometry and texture paths directly.
+The loader serves compatible HD textures only while the renderer is armed.
+Keep the earlier dispatch experiments off the integrated path. An unsupported
+driver, package or camera continues through native rendering.
+
+The two-ASI sessions are baseline evidence. Repeat visual and timing checks
+with the combined binary. The earlier experiments below document the
+investigation and do not define additional release milestones.
 
 ### The acceptance procedure is a fixed run matrix on one reference setup
 
@@ -621,11 +634,11 @@ owner-provided NFS5 Enhanced at a6a89826, drivers/dx11/src/formats.h and thrash_
 and src/game/addresses.h for the front-end pointer. The conversion and selection code are
 independently authored.
 
-## Early static-world path
+## Historical experiments before single-ASI integration
 
-The owner-provided November 27–28 experiment is a behavioral and measurement
-reference only. No driver, renderer, executable patch, atlas, or Open
-Unleashed source from that experiment is used as an implementation template.
+The early static-world experiments below used the November 27–28 results as
+a measurement reference. The integrated renderer instead uses the authorized
+prototype described in [renderer provenance](../../../docs/renderer-provenance.md).
 
 - The PresentMon captures for Brands Hatch recorded approximately 16.5 FPS
   initially, 31.5 after the driver-side batching stage, and 41.4 after the

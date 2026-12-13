@@ -1,5 +1,30 @@
 # Release notes
 
+## Single ASI local build, 2026-12-13
+
+The loader and package renderer now ship in one x86 `nfs5_custom_tracks.asi`.
+Enable `AccelerateRendering = 1` in the loader INI and remove the standalone
+prototype ASI from the active plugin set. See [provenance](renderer-provenance.md).
+
+The tested build is 4,673,536 bytes with SHA-256
+`c0b2f61604ae4cd8835608f6172cb5e22e344614355a23ebe77293daab8e3247`.
+The deployed file matched the staged build. The original DX11 driver hash
+was unchanged.
+
+- Formatting, Clippy on the host and i686, host tests, release build, PE import
+  and export checks and the passive loader smoke test passed.
+- All 317 i686 tests passed including reference game, driver, geometry and HD
+  texture cases. The native texture view preserved tile names and stayed within
+  its 10 MiB budget.
+- A hardware D3D11 harness exercised the release renderer objects with the
+  ASI's package selection. At 4x MSAA it switched from Brands Hatch Indy HD
+  to Small Race Track, a stock selection and back. The main and mirror
+  readbacks matched on return. At 1x it also verified package opt-out.
+- An Enhanced staging launch with a copied profile loaded the original DX11
+  driver, armed the integrated renderer and registered both tracks. Full race
+  visuals, camera transitions and matched two-lap performance remain open.
+
+
 ## nfs5_custom_tracks.asi — orchestration batch `track-batch`
 
 - **Built from**: chain commit `b575101` (`orch/track-batch/chain`), 2026-12-01.

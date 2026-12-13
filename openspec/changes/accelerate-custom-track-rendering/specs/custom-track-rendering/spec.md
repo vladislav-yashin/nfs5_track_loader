@@ -2,7 +2,7 @@
 
 ### Requirement: DX11 acceleration with original driver
 
-The loader SHALL accelerate compatible custom circuits through its single distributable ASI on the Enhanced DX11 configuration with the original dx11z.dll. The package MAY supply acceleration data under the shared package contract.
+The loader SHALL accelerate compatible custom circuits through its single distributable ASI on the Enhanced DX11 configuration with the original dx11z.dll. Eligible packages SHALL use their declared geometry and textures without requiring another ASI, companion renderer DLL, sidecar or per-circuit configuration.
 
 #### Scenario: Play an acceleration-ready package
 
@@ -24,5 +24,5 @@ The loader SHALL preserve normal race rendering when acceleration is unavailable
 
 #### Scenario: Run without DX11 acceleration
 
-- **WHEN** a supported alternate renderer is selected or optional acceleration data is absent
+- **WHEN** a supported alternate renderer is selected or the package opts out of acceleration
 - **THEN** the selected circuit uses game rendering and all installed circuits remain eligible for discovery

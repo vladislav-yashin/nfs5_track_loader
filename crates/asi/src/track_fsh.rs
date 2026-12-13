@@ -69,7 +69,7 @@ impl Archive {
         let mut table = vec![0; 8 * count];
         input.read_exact(&mut table)?;
         let mut entries = Vec::with_capacity(count);
-        for item in table.chunks_exact(8) {
+        for item in table.as_chunks::<8>().0 {
             let offset = u64::from(u32_at(item, 4));
             if offset < (HEADER_LEN + table.len()) as u64 || offset > length - HEADER_LEN as u64 {
                 return Err(invalid("FSH tile offset is outside the archive"));
@@ -278,4 +278,30 @@ pub(crate) fn native_texture_view(path: &Path) -> io::Result<Option<File>> {
         .open(path)?;
     archive.write_native(&mut source, &mut output)?;
     Ok(Some(output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a local HD BGRA archive in NFS5_REFERENCE_HD_FSH"]
+    fn hd_archive_has_a_bounded_native_view_with_the_original_names() {
+        let path = std::env::var_os("NFS5_REFERENCE_HD_FSH").unwrap();
+        let source = Archive::read(&mut File::open(&path).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(source.needs_native_view());
+        let mut view = native_texture_view(Path::new(&path)).unwrap().unwrap();
+        assert_eq!(view.stream_position().unwrap(), 0);
+        let native = Archive::read(&mut view).unwrap().unwrap();
+        assert!(native.length <= NATIVE_FILE_BUDGET);
+        assert_eq!(source.entries.len(), native.entries.len());
+        for (original, tile) in source.entries.iter().zip(native.entries) {
+            assert_eq!(original.key, tile.key);
+            let (w, h) = tile.dimensions();
+            assert_eq!(w, h);
+            assert!(w.is_power_of_two() && w <= NATIVE_LIMIT);
+        }
+    }
 }

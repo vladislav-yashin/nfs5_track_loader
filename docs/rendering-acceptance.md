@@ -36,8 +36,9 @@ The package is pinned before measuring so that two runs are comparable:
 The tracked example under `examples/CustomTracks/brands_hatch_indy` has placeholder resources and is
 not a reference package.
 
-The fallback side of the matrix uses the same directory with the acceleration data absent, which is
-the state of every schema-1 package today, and additionally the alternate renderer.
+Use a package that the native renderer can load for the matched baseline. Test HD-only
+textures separately with acceleration enabled. Remove the old external ASI from the
+staging directory before testing the integrated build.
 
 ### Machine and driver
 
@@ -76,42 +77,17 @@ Recorded once per session, verbatim:
 
 ### Arming evidence
 
-A run only counts as an accelerated run if the session log says the takeover armed. These lines, in
-this order, are what to look for in `nfs5_custom_tracks.log` before reading any frame number:
+At info level, check for `integrated package renderer armed` in the loader log.
+This means the hooks installed. For each timed run, retain the matching
+`nfs5-atlas-queue-<pid>.log` and verify the rendering evidence below.
 
-- `arm gate installed at 0x005758C3` and `arm gate installed at 0x004A53AF` - this build reached the
-  engine's own `init@0` and `pageflip@0` call sites. An `the arm gate at ... is unavailable` line
-  instead means the image differs from the one the loader was verified against, and the import watch
-  is the only path left.
-- `dispatch table rewritten for 'dx11z.dll' at ...` - the module that owns the table, how many of the
-  36 slots reproduced its exports, how many were forwarded through another module, and how many
-  entries were replaced. NFS5 Enhanced legitimately wraps five slots, so a correct run reports about
-  31 matches and five forwarded thunks, each named on its own line (`holds a foreign thunk at ...;
-  forwarding through it`). The absence of the rewrite line, with an
-  `acceleration is not armed: ...` line, names the reason: an unresolved table, an unidentified owner,
-  a table that is not the plug-in's, or an entry this build replaces that is neither the plug-in's
-  export nor inside any loaded module.
-- `device capture:` with a feature level and buffer format, ending in `(through
-  D3D11CreateDevice)` for this driver - the plug-in's device was captured. With this
-  route the plug-in keeps its swap chain, so `target format` reads `0x00` and the
-  pipeline line says so; that is expected, not a failure. If the `d3d11.dll` import
-  the build hooked was never called, no such line appears, and the trace log holds
-  one line per imported library so the cause is visible.
-- `logical frame 640x480 in window ...` and `absorbed vertices map through the
-  engine's frame` - the engine's own screen size, sampled on the first flip after it
-  is stated. A `setvideomode(mode ...)` trace line says a mode change was announced;
-  the size itself never comes from that call's arguments.
-- `acceleration is active: the first absorbed submission ...` - geometry is being batched for this
-  build's own pipeline, not only installed.
-- `frame counters: N bucket(s), M draw(s), ... absorbed triangle(s), ... forwarded` once a second at
-  `LogLevel = 0` - the frame-level confirmation.
-- `draw shims: total=... attributed=... known_page=... absorbed=... forwarded=...`, `draw slots: ...`
-  and, when there are any, `attribution misses: <address>x<count>, ...` in the same second - where the
-  geometry actually went. A run that shows no absorption is read from these three lines: `total=0`
-  means the geometry never reached the two entries this build holds, `attributed=0` with `total>0`
-  means the caller list is short and the miss line names the addresses, `known_page=0` with
-  `attributed>0` means the active race, configured page filter or captured texture did not match, and `absorbed=0` with `known_page>0`
-  means the submission itself was refused (stride, span or pipeline).
+- `Integrated package renderer ready` identifies the linked renderer.
+- `Package geometry and textures ready` and `Package CRP mapping confirmed`
+  establish that the current package was bound.
+- `GPU frame composited` and increasing `Mirror cameras / submissions / GPU passes`
+  counters confirm actual drawing in both views. Check the last counter for the mirror.
+- A stock selection or opted-out package must have no accelerated track draws.
+  A package rejection or a missing draw invalidates an accelerated timing run.
 
 ### Car, route and laps
 
@@ -125,15 +101,14 @@ this order, are what to look for in `nfs5_custom_tracks.log` before reading any 
 
 Each run is a separate session in the same installation copy, in this order:
 
-| Run | Renderer | Acceleration data | Purpose |
+| Run | Renderer | AccelerateRendering | Purpose |
 | --- | --- | --- | --- |
-| `baseline` | DX11, original driver | absent | frame timing and images of the original rendering path |
-| `accelerated` | DX11, original driver | present | frame timing and images of the accelerated path |
-| `fallback` | alternate supported renderer | present | game rendering is preserved, circuit still listed and playable |
-| `serve` | DX11, original driver | present | `LogLevel = 0` trace of the resources the engine requests |
+| `baseline` | DX11, original driver | 0 | frame timing and images of the original rendering path |
+| `accelerated` | DX11, original driver | 1 | frame timing and images of the accelerated path |
+| `fallback` | alternate supported renderer | 1 | game rendering is preserved, circuit still listed and playable |
+| `serve` | DX11, original driver | 1 | `LogLevel = 0` trace of the resources the engine requests |
 
-The `fallback` run also covers the second fallback trigger: with acceleration data absent, the circuit
-must render exactly as the `baseline` run does.
+Repeat on DX11 with the package opted out. Compare against the native baseline.
 
 ## Frame timing
 
@@ -190,7 +165,7 @@ before the final straight. Files are named `<checkpoint>_main.png` and `<checkpo
   smeared or trailing triangles, no missing car or scene.
 - The mirror updates with the main view and stays correct in corners, over crests and under braking,
   at the start line and mid-lap.
-- With acceleration data absent, the mirror is byte-for-byte equivalent in appearance to the
+- When the package opts out, the mirror is byte-for-byte equivalent in appearance to the
   `baseline` run.
 
 ## Pass and fail
@@ -205,7 +180,7 @@ the result is negative.
 | **P3** Rear view | All rear-view criteria above hold in the `accelerated` run. |
 | **P4** Driver and installation | The original `dx11z.dll` is present and its hash is unchanged; `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and every `GameData/Track` file are byte-identical to the pre-run hashes; no stock asset was replaced. |
 | **P5** Resource serving | The `serve` run's trace names every required resource class of the reference circuit - geometry, textures, edges, environment, map and both start scenes - as arriving from the package, and the session shows no missing-file fallback for them. |
-| **P6** Fallback | In the `fallback` run the circuit renders through game rendering, every installed circuit is still listed and playable, and the session does not fail; the same holds with acceleration data absent on DX11. |
+| **P6** Fallback | In the `fallback` run the circuit renders through game rendering, every installed circuit is still listed and playable, and the session does not fail; the same holds with the package opted out on DX11. |
 
 A failing gate stops the matrix: the run result is recorded, and the remaining runs are not started.
 
@@ -220,7 +195,8 @@ package.txt           manifest id and version, file list and SHA-256 per package
 nfs5_custom_tracks.ini        the configuration used for this run
 frames.csv            present log for the measured window
 screenshots/          four checkpoints, main and mirror
-nfs5_custom_tracks.log        the single session log
+nfs5_custom_tracks.log        loader log
+nfs5-atlas-queue-<pid>.log    integrated renderer log when enabled
 summary.md            the gate table below, filled for this run
 ```
 
