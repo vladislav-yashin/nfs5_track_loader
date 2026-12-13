@@ -219,7 +219,11 @@ void ObserveGather(const unsigned char* vertices,const std::uint8_t* order,unsig
     if(!Readable(command,8)||command[0]!=reinterpret_cast<unsigned>(probe.draw->part)||
        command[1]!=reinterpret_cast<unsigned>(probe.draw->owner))return;
     worldProbeDone=1;
-    constexpr std::uintptr_t chain[]{0x449390,0x53f4a0,0x449910,0x53f4a0,0x53f780,0x53f4a0,0x53f620};
+    // The verified FullAmbient method builds LayerFullAmbient instead of
+    // the diffuse stream. All other nodes and both TL witnesses must match.
+    const auto& address=*probe.draw->address;
+    const auto color=atlas[address.material].cutout ? 0x448c30u : 0x53f4a0u;
+    const std::uintptr_t chain[]{0x449390,0x53f4a0,0x449910,color,0x53f780,0x53f4a0,0x53f620};
     for(const auto impl:chain){
         if(!Readable(node,12))return;
         const auto* table=*reinterpret_cast<const std::uintptr_t* const*>(node);
@@ -227,7 +231,6 @@ void ObserveGather(const unsigned char* vertices,const std::uint8_t* order,unsig
         node=*reinterpret_cast<const unsigned char* const*>(node+8);
     }
     if(node)return;
-    const auto& address=*probe.draw->address;
     const auto& range=atlas[address.material].ranges[address.range];
     const auto records=packedPositionBytes/16;
     if(count!=range.count||!records||records>256||!Readable(vertices,records*16)||!Readable(order,count)||
@@ -469,6 +472,7 @@ bool SubmitMirror(const WorldCamera& camera, float nearZ, bool early){
         return false;
     }
     gpuDrawn=true;
+    ArmStaticSkip(archiveBase,external::CrpSize(),staticMembership);
     drewEarlyMirror=early;
     if(nativeTrackDraws.Count()>=512)++mirrorsAfterLongPrefix;
     if(early && ++mirrorEarlyPasses==1)QueueLog("Early mirror composited",trackSelection.size());
@@ -565,6 +569,7 @@ bool SubmitMainView(const WorldCamera& camera){
         QueueLog("Package renderer failed; restored native track",0);
     }
     gpuDrawn=status==1;
+    if(gpuDrawn)ArmStaticSkip(archiveBase,external::CrpSize(),staticMembership);
     if(gpuDrawn && selected)++mainViewsAfterUpdate;
     return gpuDrawn;
 }

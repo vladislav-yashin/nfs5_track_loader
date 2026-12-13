@@ -8,8 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
+#include <memory>
 #include <future>
 #include <utility>
 #include <cstdint>
@@ -17,9 +16,26 @@
 namespace external {
 using Microsoft::WRL::ComPtr;
 namespace {
-const unsigned char* sourceBytes{};
-std::size_t sourceSize{};
-
+using Digest=std::array<unsigned char,32>;
+struct Sha256 {
+    BCRYPT_ALG_HANDLE provider{};
+    BCRYPT_HASH_HANDLE hash{};
+    Sha256() {
+        if (BCryptOpenAlgorithmProvider(&provider,BCRYPT_SHA256_ALGORITHM,nullptr,0)==0 &&
+            BCryptCreateHash(provider,&hash,nullptr,0,nullptr,0,0)!=0) hash=nullptr;
+    }
+    Sha256(const Sha256&)=delete;
+    ~Sha256() {
+        if (hash) BCryptDestroyHash(hash);
+        if (provider) BCryptCloseAlgorithmProvider(provider,0);
+    }
+    bool Add(const unsigned char* data,std::size_t size) {
+        return hash && BCryptHashData(hash,const_cast<unsigned char*>(data),size,0)==0;
+    }
+    bool Finish(Digest& result) {
+        return hash && BCryptFinishHash(hash,result.data(),result.size(),0)==0;
+    }
+};
 
 struct PackagePaths {
     const wchar_t* geometry;
@@ -38,7 +54,9 @@ bool SameSelection(PackagePaths a, PackagePaths b) {
 }
 
 struct PreparedPackage {
-    std::vector<unsigned char> crp;
+    std::size_t size{};
+    std::array<unsigned char,48> header{};
+    Digest digest{};
     std::vector<AtlasMaterial> geometry;
     std::vector<AtlasAddress> addresses;
     std::shared_ptr<D3DScene> gpu;
@@ -223,21 +241,25 @@ int Submit(const dx11z::WorldCamera* camera, bool mirror, const unsigned* select
     return result;
 }
 }
-std::size_t CrpSize(){return sourceSize;}
+std::size_t CrpSize(){return gamePackage ? gamePackage->active.size : 0;}
 
 bool MappedCrpStillPresent(const void* allocation){
-    if(!allocation||!sourceBytes||!LoaderSelectionMatches())return false;
+    if(!allocation||!LoaderSelectionMatches())return false;
     MEMORY_BASIC_INFORMATION info{};
     if(!VirtualQuery(allocation,&info,sizeof(info)) || info.AllocationBase!=allocation
        || info.BaseAddress!=allocation || info.State!=MEM_COMMIT || info.Type!=MEM_MAPPED
        || (info.Protect&(PAGE_NOACCESS|PAGE_GUARD))) return false;
     std::array<unsigned char,48> header{};
     return Read(reinterpret_cast<std::uintptr_t>(allocation),header)
-        && std::memcmp(header.data(),sourceBytes,header.size())==0;
+        && header==gamePackage->active.header;
 }
 
 bool MatchMappedCrp(const void* allocation){
     if(!MappedCrpStillPresent(allocation)) return false;
+    // Verify the whole mapped package once per binding, without retaining a
+    // second copy of the CRP in the game's limited x86 address space.
+    const auto sourceSize=CrpSize();
+    Sha256 hash;
     const auto at=static_cast<const unsigned char*>(allocation);
     std::array<unsigned char,65536> data{};
     for(std::size_t i=0;i<sourceSize;){
@@ -251,24 +273,41 @@ bool MatchMappedCrp(const void* allocation){
         const auto n=std::min({extent,data.size(),sourceSize-i});
         SIZE_T got=0;
         if(!n||!ReadProcessMemory(GetCurrentProcess(),at+i,data.data(),n,&got)
-            || got!=n || std::memcmp(data.data(),sourceBytes+i,n))return false;
+            || got!=n || !hash.Add(data.data(),n))return false;
         i+=n;
     }
-    return true;
+    Digest actual{};
+    return hash.Finish(actual) && actual==gamePackage->active.digest;
 }
 void BeginPackageRendering() {
     if (!gamePackage) gamePackage = new PackageBinding;
 }
 namespace {
+bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
+    using Handle=std::unique_ptr<void,decltype(&CloseHandle)>;
+    const auto raw=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                               nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (raw==INVALID_HANDLE_VALUE) return false;
+    Handle input(raw,CloseHandle);
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(input.get(),&size) || size.QuadPart<64 ||
+        size.QuadPart>MaxPackageGeometryBytes) return false;
+    Handle mapping(CreateFileMappingW(input.get(),nullptr,PAGE_READONLY,0,0,nullptr),CloseHandle);
+    if (!mapping) return false;
+    std::unique_ptr<const void,decltype(&UnmapViewOfFile)> view(
+        MapViewOfFile(mapping.get(),FILE_MAP_READ,0,0,0),UnmapViewOfFile);
+    if (!view) return false;
+    loaded.size=static_cast<std::size_t>(size.QuadPart);
+    const auto bytes=static_cast<const unsigned char*>(view.get());
+    std::memcpy(loaded.header.data(),bytes,loaded.header.size());
+    Sha256 hash;
+    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry) &&
+        BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.size) &&
+        hash.Add(bytes,loaded.size) && hash.Finish(loaded.digest);
+}
 PreparedPackage Prepare(PackagePaths paths, ComPtr<ID3D11Device> device) {
     PreparedPackage loaded;
-    std::ifstream input(std::filesystem::path(paths.geometry),std::ios::binary|std::ios::ate);
-    const auto size=input.tellg();
-    if (size<64 || size>128u*1024*1024) return {};
-    loaded.crp.resize(static_cast<std::size_t>(size));
-    if (!input.seekg(0).read(reinterpret_cast<char*>(loaded.crp.data()),size) ||
-        !ReadPackageGeometry(loaded.crp,loaded.geometry) ||
-        !BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.crp.size())) {
+    if (!PrepareGeometry(loaded,paths.geometry)) {
         std::fputs("Package geometry validation failed.\n", stderr);
         return {};
     }
@@ -299,8 +338,6 @@ PackageUpdate PollPackageForDevice(ID3D11Device* supplied, std::vector<AtlasMate
     if (selected.geometry) device=supplied;
     if (!SameSelection(binding.selected,selected) || binding.device.Get()!=device.Get()) {
         const bool active=binding.active.gpu!=nullptr;
-        sourceBytes=nullptr;
-        sourceSize=0;
         binding.active={};
         state={};
         binding.selected=selected;
@@ -314,15 +351,13 @@ PackageUpdate PollPackageForDevice(ID3D11Device* supplied, std::vector<AtlasMate
                 return PackageUpdate::None;
             auto ready=binding.pending.get();
             if (SameSelection(binding.preparing,selected) && binding.requested) {
-                if (ready.crp.empty()) return PackageUpdate::Unsupported;
+                if (!ready.size) return PackageUpdate::Unsupported;
                 if (!ready.gpu)
                     ready.gpu=UploadPackage(device.Get(),ready.geometry,ready.addresses,selected.textures);
                 if (!ready.gpu) return PackageUpdate::Unsupported;
                 geometry=std::move(ready.geometry);
                 directory=std::move(ready.addresses);
                 binding.active=std::move(ready);
-                sourceBytes=binding.active.crp.data();
-                sourceSize=binding.active.crp.size();
                 return PackageUpdate::Ready;
             }
         }

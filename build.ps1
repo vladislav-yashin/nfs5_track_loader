@@ -24,6 +24,20 @@ try {
     & cargo test --workspace --locked
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 
+    $parserTest = Join-Path $root 'target\package-scene-test.exe'
+    & i686-w64-mingw32-g++.exe -std=c++20 -O2 -static -mstackrealign -msse2 -mfpmath=sse -DNOMINMAX `
+        -Icrates/asi/native crates/asi/tests/package-scene.cpp crates/asi/native/package-scene.cpp -o $parserTest
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build native package tests.' }
+    & $parserTest
+    if ($LASTEXITCODE -ne 0) { throw 'Native package tests failed.' }
+
+    $queueTest = Join-Path $root 'target\native-queue-test.exe'
+    & i686-w64-mingw32-g++.exe -std=c++20 -O2 -static -mstackrealign -msse2 -mfpmath=sse -DNOMINMAX `
+        -Icrates/asi/native crates/asi/tests/native-queue.cpp crates/asi/native/native-queue.s -o $queueTest
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build native queue tests.' }
+    & $queueTest
+    if ($LASTEXITCODE -ne 0) { throw 'Native queue tests failed.' }
+
     & cargo build --release --workspace --locked --target i686-pc-windows-gnu
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 

@@ -17,6 +17,7 @@ static_assert(sizeof(AtlasRange)==44);
 struct AtlasMaterial {
     unsigned material;
     char texture[4];
+    bool cutout{};
     std::vector<dx11z::WorldAtlasVertex> vertices;
     std::vector<std::uint16_t> indices;
     std::vector<AtlasRange> ranges;

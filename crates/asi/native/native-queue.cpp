@@ -18,6 +18,14 @@ constexpr std::uintptr_t gameBase=0x400000;
 }
 
 extern "C" {
+// Read by the x86 first-pass hook. Only the owner can inspect the remaining
+// fields. Membership stays immutable until the queue observer runs.
+std::atomic<std::uintptr_t> nativeFastTeb{};
+static_assert(sizeof(nativeFastTeb)==4 && decltype(nativeFastTeb)::is_always_lock_free);
+std::uintptr_t nativeFastBase{};
+unsigned nativeFastSize{},nativeFastHits{};
+const std::uint64_t* nativeFastBits{};
+
 std::uintptr_t nativeRaceRender=0x467290;
 std::uintptr_t nativeFirstResume=0x4668e6;
 std::uintptr_t nativeSecondResume=0x4666e9;
@@ -35,7 +43,11 @@ void BeginNativeQueue(){
     const auto thread=GetCurrentThreadId();
     DWORD owner=0;
     if(!renderThread.compare_exchange_strong(owner,thread,std::memory_order_relaxed)&&owner!=thread)return;
+    // A nested queue invalidates this shortcut even when returning to the
+    // outer view. Normal routing remains available for the rest of the pass.
+    nativeFastTeb.store(0,std::memory_order_release);
     if(!scopeDepth){
+        nativeFastHits=0;
         if(observeQueue){
             sample={};
             QueryPerformanceCounter(&beginTick);
@@ -48,7 +60,11 @@ void BeginNativeQueue(){
 
 void EndNativeQueue(){
     if(renderThread.load(std::memory_order_relaxed)!=GetCurrentThreadId()||!scopeDepth)return;
+    nativeFastTeb.store(0,std::memory_order_release);
     if(--scopeDepth==0&&observeQueue){
+        sample.calls[0]+=nativeFastHits;
+        sample.crp[0]+=nativeFastHits;
+        sample.skipped+=nativeFastHits;
         LARGE_INTEGER end{};
         QueryPerformanceCounter(&end);
         sample.queueMs=(end.QuadPart-beginTick.QuadPart)*tickToMs;
@@ -70,6 +86,15 @@ int RouteNativeDraw(NativeDraw method,void* receiver,unsigned id,const void* com
     if(scopeDepth==1)resolveDraw(native,pass);
     return 0;
 }
+}
+
+void ArmStaticSkip(std::uintptr_t base,unsigned bytes,const std::vector<std::uint64_t>& membership){
+    if(renderThread.load(std::memory_order_relaxed)!=GetCurrentThreadId() || scopeDepth!=1 ||
+       !observeQueue || !base || !bytes || bytes>std::uint64_t(membership.size())*1024)return;
+    nativeFastBase=base;
+    nativeFastSize=bytes;
+    nativeFastBits=membership.data();
+    nativeFastTeb.store(reinterpret_cast<std::uintptr_t>(NtCurrentTeb()),std::memory_order_release);
 }
 
 bool InstallNativeQueue(unsigned char* exe,ResolveNativeDraw resolver,NativeQueueObserver observer,SkipNativeDraw skip){

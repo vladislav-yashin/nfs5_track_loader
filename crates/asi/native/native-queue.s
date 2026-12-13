@@ -31,6 +31,34 @@ _RaceQueueHook:
     .endif
     pushfd
     pushad
+    .if \pass == 1
+    # Once this view was composited, TryGpuTrack returns true for precisely
+    # these first-pass static descriptors. No calls, FP or SIMD on this path.
+    # FS:0x18 is NtCurrentTeb() on Win32. The owner disarms before reentry,
+    # end of queue and any changes to the immutable membership bitmap.
+    mov eax,dword ptr fs:[0x18]
+    cmp eax,dword ptr [_nativeFastTeb]
+    jne .Lroute\@
+    cmp dword ptr [edx+8],0x450ca0
+    jne .Lroute\@
+    mov eax,[esp+40]
+    test eax,eax
+    jz .Lroute\@
+    mov eax,[eax]
+    sub eax,dword ptr [_nativeFastBase]
+    jc .Lroute\@
+    cmp eax,dword ptr [_nativeFastSize]
+    jae .Lroute\@
+    test eax,15
+    jnz .Lroute\@
+    shr eax,4
+    mov ebx,dword ptr [_nativeFastBits]
+    bt dword ptr [ebx],eax
+    jnc .Lroute\@
+    inc dword ptr [_nativeFastHits]
+    jmp .Lskip\@
+.Lroute\@:
+    .endif
     mov edi,esp
     sub esp,527
     and esp,0xfffffff0
@@ -53,6 +81,7 @@ _RaceQueueHook:
 .Ldefer\@:
     fxrstor [esp]
     mov esp,edi
+.Lskip\@:
     popad
     popfd
     lea esp,[esp+8]

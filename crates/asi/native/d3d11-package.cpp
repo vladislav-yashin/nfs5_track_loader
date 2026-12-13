@@ -34,6 +34,12 @@ float4 ps(ToPixel input) : SV_Target {
     clip(color.a - (0.5 / 255.0));
     return color;
 }
+float4 psCutout(ToPixel input) : SV_Target {
+    float4 color = tile.Sample(filtering, input.uv);
+    // Thrash alpha test: GREATER 10. Transparent texels must not write depth.
+    if (color.a <= (10.0 / 255.0)) discard;
+    return color;
+}
 )";
 
 struct Texture {
@@ -43,6 +49,7 @@ struct Texture {
 struct Mesh {
     ComPtr<ID3D11Buffer> vertices, indices;
     Texture texture;
+    bool cutout{};
     std::vector<std::uint16_t> order;
     std::vector<AtlasRange> ranges;
     std::vector<unsigned> selected;
@@ -195,7 +202,7 @@ struct Timestamp {
 struct D3DScene {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11VertexShader> vertex;
-    ComPtr<ID3D11PixelShader> pixel;
+    ComPtr<ID3D11PixelShader> pixel, cutout;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11DepthStencilState> depth;
@@ -239,6 +246,7 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
             return {};
         }
         mesh.texture=texture->second;
+        mesh.cutout=group.cutout;
         mesh.order=group.indices;
         mesh.ranges=group.ranges;
         mesh.selected.reserve(mesh.ranges.size());
@@ -258,6 +266,12 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
     }
     if (FAILED(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,scene->vertex.GetAddressOf())) ||
         FAILED(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,scene->pixel.GetAddressOf()))) return {};
+    if (std::any_of(atlas.begin(),atlas.end(),[](const auto& group){return group.cutout;})) {
+        if (FAILED(D3DCompile(shader,sizeof shader,nullptr,nullptr,nullptr,"psCutout","ps_4_0",flags,0,
+            ps.ReleaseAndGetAddressOf(),errors.ReleaseAndGetAddressOf())) ||
+            FAILED(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,
+                scene->cutout.GetAddressOf()))) return {};
+    }
     const D3D11_INPUT_ELEMENT_DESC attributes[] = {
         {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
         {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}
@@ -362,7 +376,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(scene.vertex.Get(),nullptr,0);
     ctx->VSSetConstantBuffers(0,1,scene.constants.GetAddressOf());
-    ctx->PSSetShader(scene.pixel.Get(),nullptr,0);
+    ID3D11PixelShader* current=nullptr;
     ctx->PSSetSamplers(0,1,scene.sampler.GetAddressOf());
     constexpr UINT stride=sizeof(dx11z::WorldAtlasVertex), offset=0;
     for (bool opaque : {true,false}) {
@@ -370,6 +384,11 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
         for (const auto& mesh : scene.meshes) {
             const unsigned indices=selected ? mesh.count : mesh.order.size();
             if (!indices || mesh.texture.opaque!=opaque) continue;
+            auto* next=mesh.cutout ? scene.cutout.Get() : scene.pixel.Get();
+            if (next!=current) {
+                ctx->PSSetShader(next,nullptr,0);
+                current=next;
+            }
             ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);
             ctx->IASetIndexBuffer(selected?scene.selectedIndices.Get():mesh.indices.Get(),DXGI_FORMAT_R16_UINT,0);
             ctx->PSSetShaderResources(0,1,mesh.texture.tile.GetAddressOf());
