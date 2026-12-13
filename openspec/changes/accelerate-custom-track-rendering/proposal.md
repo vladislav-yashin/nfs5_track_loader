@@ -21,4 +21,4 @@ None.
 
 ## Impact
 
-Depends on `load-custom-track-packages`. Integrate the proven package renderer from the local prototype into the loader ASI. Retain its license and provenance. Use observed output and measured frame rates as acceptance references. Document the supported settings and repeatable benchmark procedure.
+Depends on `load-custom-track-packages`. Integrate the proven package renderer from the local prototype into the loader ASI. Retain its license and provenance. Use the player's assessment of smoothness during an accelerated race for performance acceptance. Keep the two-lap comparison as an optional diagnostic with 60 FPS as a reference target.

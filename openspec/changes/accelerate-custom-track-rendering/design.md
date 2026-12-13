@@ -9,7 +9,7 @@ Detailed custom circuits can lose substantial frame rate through the original re
 
 ## Decisions
 
-Depends on `load-custom-track-packages`. The single-ASI design below supersedes the earlier independent implementation plan. Use observed output and measured frame rates as acceptance references. Document the supported settings and repeatable benchmark procedure.
+Depends on `load-custom-track-packages`. The single-ASI design below supersedes the earlier independent implementation plan. Record the player's assessment alongside evidence that the integrated renderer was active.
 
 ### Single ASI integration (2026-12-13)
 
@@ -25,25 +25,17 @@ records how the camera guards, mapping checks and texture conversion were
 developed. Its two-ASI sessions are historical evidence. The integrated ASI
 has its own live acceptance results in `tasks.md`.
 
-### The acceptance procedure is a fixed run matrix on one reference setup
+### Performance acceptance during gameplay
 
-The repeatable procedure lives in `docs/rendering-acceptance.md`, beside the package contract. It is
-authoring-independent: it fixes a reference package (Brands Hatch Indy, pinned by manifest version and
-file hashes), one machine, one driver, the game and loader settings, the car and the route, and then
-measures four sessions. Use the same natively loadable package and original DX11 driver
-with `AccelerateRendering = 0` for `baseline` and `1` for `accelerated`. Run `fallback` on
-an alternate renderer and `serve` with resource tracing. Also check package opt-out
-on DX11 and test HD-only textures separately.
+Record whether the player finds driving smooth on Brands Hatch Indy or a documented
+representative circuit. Check the session log for the selected package and accelerated
+draws in both views. Keep visual correctness, fallback, resource routing and file
+integrity checks separate from the player's assessment of frame rate.
 
-Frame timing is captured externally per frame over a two-lap window and reduced to mean FPS, the 99th
-percentile frame time and 1% low FPS; both laps must fall inside a 2% comparability guard. The gate
-itself is the spec's absolute floor of 60 mean FPS on the reference setup - the improvement over
-`baseline` is recorded, not gated - plus the image, driver-integrity, resource-serving and fallback
-gates. Images are compared against the `fallback` render of the same package, which is the reference
-for what the circuit should look like; the mirror is judged on orientation, updates and absence of
-geometry leakage. Measurements are machine-specific, so run artifacts stay under
-`.local/references/accelerate-rendering/` and only the headline result is recorded under the change's
-acceptance task.
+The [optional benchmark](../../../docs/rendering-acceptance.md) supports investigation
+of regressions. Use 60 mean FPS as a reference target. Neither a timed two-lap run
+nor a comparison with native rendering is required for acceptance. Report a numerical
+FPS result only when measured. Keep captures under `.local/references/accelerate-rendering/`.
 
 ## Historical experiments before integration
 

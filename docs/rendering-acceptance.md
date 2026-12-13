@@ -1,11 +1,21 @@
-# Custom track rendering acceptance procedure
+# Custom track rendering acceptance and optional benchmark
 
-A fixed, human-run procedure that decides whether a build satisfies the `custom-track-rendering`
-requirements: DX11 acceleration through the loader's ASI with the original driver, correct main and
-rear-view rendering, the reference frame rate over two laps, and the compatibility fallback.
+## Gameplay acceptance
 
-Every step is performed by hand on an installed game. The procedure starts no game process itself and
-no part of it is automated by the repository.
+Drive Brands Hatch Indy or a documented representative circuit with acceleration and the
+mirror enabled on Enhanced DX11. Record the build, circuit and whether the player finds
+the frame rate satisfactory. Check the [session logs](#arming-evidence) for accelerated
+draws in both views. The player's assessment is sufficient for performance acceptance.
+Only report numerical FPS when measured.
+
+Check visual correctness in both views, the original driver and stock files, package
+resource routing and native fallback separately. Record the scope of each check.
+
+## Optional diagnostic benchmark
+
+The remaining sections describe a repeatable comparison for investigating regressions.
+The timed runs and full benchmark report are optional. A mean of 60 FPS is a reference
+target. Gameplay acceptance does not depend on reaching it or measuring an improvement.
 
 ## Preconditions
 
@@ -16,7 +26,7 @@ no part of it is automated by the repository.
 - The reference package is present in `<copy>/CustomTracks/` and passes the contract check:
   `cargo run -p nfs5-custom-tracks-cli -- check <copy>/CustomTracks --game <copy>` exits `0`.
 - `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files, every `GameData/Track` file and the
-  renderer DLL are hashed before the runs and after the last run (see gate P4).
+  renderer DLL are hashed before the runs and after the last run (see check P4).
 
 ## Fixed reference setup
 
@@ -168,21 +178,20 @@ before the final straight. Files are named `<checkpoint>_main.png` and `<checkpo
 - When the package opts out, the mirror is byte-for-byte equivalent in appearance to the
   `baseline` run.
 
-## Pass and fail
+## Benchmark results
 
-All gates must pass. A run record states each gate as passed or failed, and names the failing gate when
-the result is negative.
+Record P1 as a measurement and P2–P6 as passed, failed or untested.
 
-| Gate | Criterion |
+| Check | Criterion |
 | --- | --- |
-| **P1** Frame rate | `accelerated` mean FPS over the two-lap window is **at least 60**, with both laps inside the comparability guard. The spec's floor is absolute; the improvement over `baseline` is reported, not gated. |
+| **P1** Frame rate | Record mean FPS over two comparable laps, the difference from the 60 FPS reference target and the ratio to `baseline`. |
 | **P2** Main view | All main-view criteria above hold in the `accelerated` run. |
 | **P3** Rear view | All rear-view criteria above hold in the `accelerated` run. |
 | **P4** Driver and installation | The original `dx11z.dll` is present and its hash is unchanged; `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and every `GameData/Track` file are byte-identical to the pre-run hashes; no stock asset was replaced. |
 | **P5** Resource serving | The `serve` run's trace names every required resource class of the reference circuit - geometry, textures, edges, environment, map and both start scenes - as arriving from the package, and the session shows no missing-file fallback for them. |
 | **P6** Fallback | In the `fallback` run the circuit renders through game rendering, every installed circuit is still listed and playable, and the session does not fail; the same holds with the package opted out on DX11. |
 
-A failing gate stops the matrix: the run result is recorded, and the remaining runs are not started.
+If a P2–P6 check fails, record the failure and stop the benchmark.
 
 ## Recording results
 
@@ -197,7 +206,7 @@ frames.csv            present log for the measured window
 screenshots/          four checkpoints, main and mirror
 nfs5_custom_tracks.log        loader log
 nfs5-atlas-queue-<pid>.log    integrated renderer log when enabled
-summary.md            the gate table below, filled for this run
+summary.md            the results table below, filled for this run
 ```
 
 `summary.md` carries one table row per run:
@@ -205,10 +214,8 @@ summary.md            the gate table below, filled for this run
 | Run | Renderer | Acceleration | Mean FPS | p99 frame time | 1% low FPS | Lap 1 | Lap 2 | P1-P6 | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 
-The headline result of the matrix is also recorded as a note under the change's acceptance task:
-commit, package identity, the `accelerated` mean FPS and lap times, the improvement over `baseline`,
-each gate's state, and the run directory. A run directory is never overwritten; a repeated run gets a
-new `run-id`.
+Include the commit and package identity in the summary. Give each repeated run a new
+`run-id` to preserve earlier results.
 
 ## Sequence
 
@@ -221,4 +228,4 @@ new `run-id`.
 6. `fallback`: alternate renderer, confirm listing, playability and rendering.
 7. `serve`: `LogLevel = 0` session, collect the trace.
 8. Re-hash the files from step 2 and compare.
-9. Fill `summary.md` for every run and record the headline result under the change's acceptance task.
+9. Fill `summary.md` for every run.

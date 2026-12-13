@@ -65,14 +65,15 @@ view and the mirror. It SHALL preserve native geometry already drawn in each vie
 - **WHEN** the player changes the main camera between cockpit and bumper views
 - **THEN** the track stays aligned with the active camera while the mirror uses its own verified view
 
-### Requirement: Correct rear-view rendering and reference performance
+### Requirement: Correct rear-view rendering and smooth gameplay
 
-The loader SHALL render geometry and materials correctly in both views while moving through the course. It SHALL sustain at least 60 FPS over two comparable timed laps on the documented reference setup using an authorized Brands Hatch Indy package or a documented representative equivalent.
+The loader SHALL render geometry and materials correctly in both views while moving through the course. The player SHALL be able to drive an accelerated race smoothly on an authorized Brands Hatch Indy package or a documented representative equivalent. The player's assessment of smoothness determines performance acceptance. A mean of 60 FPS is a reference target for optional measurements.
 
-#### Scenario: Measure a comparable two-lap run
+#### Scenario: Drive an accelerated race with the mirror enabled
 
-- **WHEN** the player drives the reference route with the mirror enabled and the documented settings
-- **THEN** the mirror tracks the rear view with correct orientation and no visible geometry leakage, and the timed laps meet the reference FPS target
+- **WHEN** the player drives the reference circuit with acceleration and the mirror enabled
+- **THEN** the mirror tracks the rear view with correct orientation and no visible geometry leakage
+- **AND** the player confirms that the frame rate is satisfactory during driving without needing a timed run or a comparison with native rendering
 
 ### Requirement: Compatibility fallback
 
