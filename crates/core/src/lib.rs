@@ -16,17 +16,24 @@ mod diagnostic;
 mod discover;
 mod manifest;
 mod package;
+pub mod static_batch;
+pub mod static_projection;
+pub mod static_world;
 mod stock;
+pub mod track_geometry;
+pub mod track_primitives;
+pub mod visibility;
 
 pub use catalogue::{
-    FIRST_PACKAGE_TITLE, LABEL_SPAN, LabelIds, SELECTOR_OFFSET, encode_record, next_free_number,
-    next_free_title, plan_labels,
+    FIRST_PACKAGE_TITLE, LABEL_SPAN, LabelIds, SELECTOR_OFFSET, encode_record,
+    encode_record_with_type, next_free_number, next_free_title, plan_labels,
+    refresh_catalogue_track_types,
 };
 pub use diagnostic::{Diagnostic, Severity, codes};
 pub use discover::{Discovery, DiscoveryOptions, RejectedPackage, discover};
 pub use manifest::{
     MAX_AUTHOR_LEN, MAX_ID_LEN, MAX_NAME_LEN, MAX_RESOURCE_NAME_LEN, MAX_VERSION_LEN, Manifest,
-    ResourceKind, Resources, SCHEMA_VERSION, is_package_resource_name,
+    ResourceKind, Resources, SCHEMA_VERSION, TrackType, is_package_resource_name,
 };
 pub use package::{MANIFEST_FILE, Package, load_package};
 pub use stock::{RECORD_STRIDE, StockCatalogue, locate_catalogue};

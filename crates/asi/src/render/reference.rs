@@ -140,6 +140,7 @@ fn draw(
     let mut uv = [[0.0_f32; 2]; 3];
     let mut diffuse = [[0.0_f32; 4]; 3];
     let mut fog = [0.0_f32; 3];
+    let mut weight = [1.0_f32; 3];
     for (corner, vertex) in triangle.0.iter().enumerate() {
         let clip = target.clip(vertex.x, vertex.y, vertex.z);
         screen[corner] = [
@@ -150,6 +151,9 @@ fn draw(
         uv[corner] = vertex.uv0;
         diffuse[corner] = vertex.diffuse_rgba();
         fog[corner] = vertex.fog();
+        if vertex.rhw > 0.0 && vertex.rhw < 1e30 {
+            weight[corner] = vertex.rhw;
+        }
     }
 
     let [a, b, c] = screen;
@@ -184,6 +188,11 @@ fn draw(
                 continue;
             }
 
+            // Hardware depth is linear in screen space; varyings are not.
+            // Normalize reciprocal-weighted screen barycentric coordinates.
+            let weighted = [first * weight[0], second * weight[1], third * weight[2]];
+            let sum = weighted.iter().sum::<f32>();
+            let [first, second, third] = weighted.map(|w| w / sum);
             let u = first * uv[0][0] + second * uv[1][0] + third * uv[2][0];
             let v = first * uv[0][1] + second * uv[1][1] + third * uv[2][1];
             let page_colour = context.page.sample(u, v);

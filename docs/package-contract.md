@@ -41,6 +41,7 @@ it is limited to **19 printable ASCII characters** and must not start or end wit
   "schema": 1,
   "id": "brands_hatch_indy",
   "name": "Brands Hatch Indy",
+  "track_type": "circuit",
   "version": "1.0.0",
   "author": "circuit author",
   "resources": {
@@ -65,6 +66,8 @@ it is limited to **19 printable ASCII characters** and must not start or end wit
 | `schema` | yes | `1` | Contract version. Any other value is rejected. |
 | `id` | yes | 19 chars | Stable identity and resource stem. |
 | `name` | yes | 19 chars | Circuit name in the list. |
+| `track_type` | no | `circuit` or `sprint` | Race format. Defaults to `sprint` when omitted. |
+| `accelerate_rendering` | no | JSON boolean | Defaults to `true`. Set `false` to use native rendering for this package. Older loaders may reject this field. |
 | `version` | no | 32 chars | Informational package version. |
 | `author` | no | 64 chars | Informational author. |
 | `resources` | yes | - | Declared resource files. |
@@ -117,9 +120,14 @@ Unknown manifest fields are rejected, not ignored, so a typo can never silently 
 
 ## Directions and mirroring
 
-The engine owns direction and mirroring, so a package has no race modes. Both start scenes are
-required because either direction must be launchable. The mirrored variant uses the same resources;
-no extra data is needed.
+The engine owns direction and mirroring. Both start scenes are required because either direction
+must be launchable. The mirrored variant uses the same resources.
+
+`track_type` selects the game's race format. `circuit` enables the native lap controls in race
+modes that support them. `sprint` uses the native single-lap format. The loader applies the declared
+type when the package is listed and when it is loaded with an existing profile. It preserves saved
+results. An earlier loader that rejects unknown manifest fields requires an update for packages
+that include `track_type`.
 
 ## Validation findings
 

@@ -23,6 +23,10 @@
 //! byte-identical; only its dispatch table in memory is redirected, and only for
 //! the entries this milestone draws through.
 
+#[cfg(all(windows, target_arch = "x86"))]
+mod append_ab;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod append_shadow;
 #[cfg(all(windows, any(target_arch = "x86", test)))]
 pub mod arm;
 pub mod batch;
@@ -34,10 +38,28 @@ pub mod d3d11;
 #[cfg(all(windows, target_arch = "x86"))]
 pub mod driver;
 pub mod frame;
+#[cfg(target_arch = "x86")]
+mod group_draw_trace;
+#[cfg(any(test, all(windows, target_arch = "x86")))]
+mod indexed_draw;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod mapped_track;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod mesh_profile;
+#[cfg(any(test, all(windows, target_arch = "x86")))]
+mod native_append;
+#[cfg(any(test, all(windows, target_arch = "x86")))]
+mod native_reserve;
 pub mod page;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod pass_trace;
 #[cfg(all(windows, any(target_arch = "x86", test)))]
 pub mod pipeline;
 pub mod plan;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod pre_gather;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod projection_batch;
 #[cfg(test)]
 pub mod reference;
 #[cfg(all(windows, any(target_arch = "x86", test)))]
@@ -45,7 +67,13 @@ pub mod shader;
 #[cfg(all(windows, target_arch = "x86"))]
 pub mod shims;
 pub mod slots;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod stock_preview;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod target_trace;
 pub mod trace;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) mod transform_trace;
 pub mod vertex;
 
 use core::ffi::c_void;
@@ -109,7 +137,7 @@ pub fn install(module: *mut c_void, settings: &Acceleration) -> bool {
             settings.plugin,
             match settings.page {
                 calls::Selection::Handle(handle) => format!("handle {handle}"),
-                calls::Selection::FirstSeen => "chosen automatically".to_owned(),
+                calls::Selection::All => "filter disabled (all captured race pages)".to_owned(),
             }
         ));
     }

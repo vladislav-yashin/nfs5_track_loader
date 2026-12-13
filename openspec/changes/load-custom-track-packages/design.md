@@ -241,6 +241,19 @@ The front end decides which circuits are selectable by matching catalog records 
 `<track-id>.crp` for every package to that vector using the engine's own vector helpers, so the
 stock matching, sorting and filtering logic runs unchanged.
 
+### Location Setup without artwork
+
+Location Setup builds `FEData/TrackArt/<display name>.fsh` and dereferences the
+loaded archive without checking for a null result. The USA v3.5 crash at
+`0x004EAD14` and its saved path show that the absent file is front-end artwork,
+separate from the package's track textures and `.map` file.
+
+At startup, verify the preview splice at `0x004EAD0C` and both branch targets.
+A loaded archive continues into the original draw and release block. A null
+result finishes the original stack adjustment and resumes the carousel at
+its next iteration without drawing. Schema 1 and the editor export stay
+compatible with packages that have no front-end artwork.
+
 ### Failure isolation and diagnostics
 
 Discovery runs before the front end builds its lists. A package that fails validation is excluded

@@ -8,9 +8,9 @@
 //! declarations pin `sizeof(TlVertex) == 40` and `offsetof(m_U1) == 32`, and the
 //! engine's staging loop copies ten dwords per vertex.
 //!
-//! `rhw` is the reciprocal homogeneous `w`. The game only ever uses it for
-//! lighting, so the accelerated path draws with `w = 1` and never divides; the
-//! plug-in reaches the same result by multiplying the clip position by `1/rhw`.
+//! The reciprocal homogeneous weight leaves screen position unchanged, but
+//! controls perspective-correct interpolation of texture coordinates, colour
+//! and fog. The original renderer falls back to unit weight for invalid values.
 //!
 //! The screen mapping mirrors the plug-in's scene shader exactly, including the
 //! half-pixel offset that moves D3D7's integer pixel centres to D3D11's
@@ -65,6 +65,7 @@ pub struct Vertex {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+    pub rhw: f32,
     pub diffuse: u32,
     /// Carries the fog factor in its high byte when the fog table is active.
     pub specular: u32,
@@ -91,6 +92,7 @@ impl Vertex {
             x: float(OFFSET_X)?,
             y: float(OFFSET_Y)?,
             z: float(OFFSET_Z)?,
+            rhw: float(OFFSET_RHW)?,
             diffuse: field(OFFSET_DIFFUSE)?,
             specular: field(OFFSET_SPECULAR)?,
             uv0: [float(OFFSET_U0)?, float(OFFSET_V0)?],

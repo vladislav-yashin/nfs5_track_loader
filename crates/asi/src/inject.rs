@@ -15,6 +15,8 @@ use core::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use nfs5_custom_tracks_core::refresh_catalogue_track_types;
+
 use crate::log;
 use crate::patch;
 
@@ -152,6 +154,13 @@ unsafe fn append_to_catalogue() {
     }
 
     unsafe { core::ptr::copy_nonoverlapping(table as *const u8, block, count * RECORD_STRIDE) };
+    let loaded_records = unsafe { core::slice::from_raw_parts_mut(block, count * RECORD_STRIDE) };
+    let updated = refresh_catalogue_track_types(loaded_records, records());
+    if updated != 0 {
+        log::info(format!(
+            "track type refreshed in {updated} saved catalogue record(s)"
+        ));
+    }
     let mut offset = count * RECORD_STRIDE;
     for record in records() {
         unsafe { core::ptr::copy_nonoverlapping(record.as_ptr(), block.add(offset), record.len()) };

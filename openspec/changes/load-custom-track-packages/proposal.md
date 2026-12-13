@@ -5,6 +5,7 @@ Players need to install multiple circuits on NFS5 Enhanced without editing the b
 ## What Changes
 
 Define the shared package contract and register playable custom circuits from `CustomTracks/`.
+Keep Location Setup usable for packages without front-end artwork.
 
 ## Capabilities
 

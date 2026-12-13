@@ -201,12 +201,7 @@ pub unsafe fn import_report(module: *mut c_void, per_library: usize) -> Vec<Stri
     lines
 }
 
-/// `true` when `length` bytes at `address` are committed and readable.
-///
-/// Used before reading a buffer the engine only names by an argument, where a
-/// wrong guess would not corrupt a picture but take the game down.
-#[must_use]
-pub fn is_readable(address: usize, length: usize) -> bool {
+fn query_memory(address: usize) -> Option<MemoryBasicInformation> {
     let mut information = MemoryBasicInformation {
         base_address: core::ptr::null_mut(),
         allocation_base: core::ptr::null_mut(),
@@ -223,7 +218,24 @@ pub fn is_readable(address: usize, length: usize) -> bool {
             core::mem::size_of::<MemoryBasicInformation>(),
         )
     };
-    if asked == 0 || information.state != MEM_COMMIT {
+    (asked == core::mem::size_of::<MemoryBasicInformation>()).then_some(information)
+}
+
+/// Diagnostic allocation identity, not proof of file identity or lifetime.
+pub(crate) fn allocation_info(address: usize) -> Option<(usize, u32)> {
+    let info = query_memory(address)?;
+    (info.state == MEM_COMMIT).then_some((info.allocation_base as usize, info.memory_type))
+}
+/// `true` when `length` bytes at `address` are committed and readable.
+///
+/// Used before reading a buffer the engine only names by an argument, where a
+/// wrong guess would not corrupt a picture but take the game down.
+#[must_use]
+pub fn is_readable(address: usize, length: usize) -> bool {
+    let Some(information) = query_memory(address) else {
+        return false;
+    };
+    if information.state != MEM_COMMIT {
         return false;
     }
     if information.protect & (PAGE_NOACCESS | PAGE_GUARD) != 0 {
@@ -323,7 +335,7 @@ pub unsafe fn hook_import(
     Err(format!("'{module_name}' is not imported"))
 }
 
-unsafe fn write_slot(slot: *mut u32, value: usize) -> Result<(), String> {
+pub(crate) unsafe fn write_slot(slot: *mut u32, value: usize) -> Result<(), String> {
     let mut old = 0_u32;
     let ok = unsafe { VirtualProtect(slot as *mut c_void, 4, PAGE_EXECUTE_READWRITE, &mut old) };
     if ok == 0 {

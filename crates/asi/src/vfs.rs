@@ -5,6 +5,8 @@
 //! names to the package directory, keeps every other request untouched and can
 //! log what the engine asks for.
 
+#[cfg(target_arch = "x86")]
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use nfs5_custom_tracks_core::{Package, ResourceKind, is_package_resource_name};
@@ -59,6 +61,33 @@ pub struct VirtualFiles {
 struct PackageEntry {
     id: String,
     package: Package,
+    #[cfg(target_arch = "x86")]
+    render_paths: Option<RenderPaths>,
+}
+
+#[cfg(target_arch = "x86")]
+#[derive(Debug)]
+pub(crate) struct RenderPaths {
+    pub geometry: Vec<u16>,
+    pub textures: Vec<u16>,
+}
+
+#[cfg(target_arch = "x86")]
+impl RenderPaths {
+    fn new(package: &Package) -> Option<Self> {
+        let manifest = package.manifest();
+        if !manifest.accelerate_rendering {
+            return None;
+        }
+        let wide_path = |name| {
+            let path = package.resolve(name)?;
+            Some(path.as_os_str().encode_wide().chain([0]).collect())
+        };
+        Some(Self {
+            geometry: wide_path(&manifest.resources.geometry)?,
+            textures: wide_path(&manifest.resources.textures)?,
+        })
+    }
 }
 
 impl VirtualFiles {
@@ -71,6 +100,8 @@ impl VirtualFiles {
                 .into_iter()
                 .map(|package| PackageEntry {
                     id: package.id().to_ascii_lowercase(),
+                    #[cfg(target_arch = "x86")]
+                    render_paths: RenderPaths::new(&package),
                     package,
                 })
                 .collect(),
@@ -81,6 +112,30 @@ impl VirtualFiles {
     #[must_use]
     pub fn len(&self) -> usize {
         self.packages.len()
+    }
+
+    #[cfg(target_arch = "x86")]
+    pub(crate) fn render_index(&self, id: &str) -> Option<usize> {
+        self.packages
+            .iter()
+            .position(|entry| entry.id == id && entry.render_paths.is_some())
+    }
+
+    #[cfg(target_arch = "x86")]
+    pub(crate) fn render_paths(&self, index: usize) -> Option<&RenderPaths> {
+        self.packages.get(index)?.render_paths.as_ref()
+    }
+
+    #[cfg(target_arch = "x86")]
+    pub(crate) fn permits_texture_view(&self, id: &str, path: &Path) -> bool {
+        self.packages.iter().any(|entry| {
+            entry.id == id
+                && entry.render_paths.is_some()
+                && entry
+                    .package
+                    .resolve(&entry.package.manifest().resources.textures)
+                    == Some(path)
+        })
     }
 
     /// `.crp` names the engine's track scan must see, with their sizes.

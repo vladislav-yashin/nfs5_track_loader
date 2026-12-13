@@ -6,7 +6,7 @@
 //! cannot reuse the plug-in's texture object: it keeps a record of which handle
 //! exists with which size, and the pixels it needs to build that texture from.
 //!
-//! Pages arrive in format `0x7d`, four bytes a pixel in `0xAARRGGBB` order, so
+//! Pages arrive in format `0x06`, four bytes a pixel in `0xAARRGGBB` order, so
 //! the alpha channel is the fourth byte of every pixel. The alpha channel alone
 //! decides how a page has to be drawn: a page whose alphas are all `0x00` or
 //! `0xFF` is a cut-out, which the depth test lets the accelerated path draw in
@@ -24,7 +24,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 /// The page format the engine allocates: argb8888, four bytes a pixel.
-pub const FORMAT_ARGB8888: u32 = 0x7d;
+pub const FORMAT_ARGB8888: u32 = 0x06;
 
 /// Bytes one argb8888 pixel occupies.
 const BYTES_PER_PIXEL: usize = 4;
@@ -54,7 +54,17 @@ impl PageMeta {
         (self.width as usize).saturating_mul(self.height as usize)
     }
 
-    /// Number of bytes one upload of this page carries, at four bytes a pixel.
+    /// Bytes in the top mip as supplied through the driver ABI.
+    pub fn upload_bytes(&self) -> Option<usize> {
+        let bpp = match self.format & 0xff {
+            3 | 4 | 7 => 2,
+            FORMAT_ARGB8888 => 4,
+            _ => return None,
+        };
+        self.pixels().checked_mul(bpp)
+    }
+
+    /// Number of bytes one decoded image of this page carries, at four bytes a pixel.
     #[must_use]
     pub fn bytes(&self) -> usize {
         self.pixels().saturating_mul(BYTES_PER_PIXEL)
@@ -240,14 +250,40 @@ impl PageTable {
         let Some(page) = self.page_mut(handle) else {
             return false;
         };
-        if pixels.len() != page.meta.bytes() {
+        if Some(pixels.len()) != page.meta.upload_bytes() {
             return false;
         }
         page.pixels.clear();
-        page.pixels.extend_from_slice(pixels);
+        match page.meta.format & 0xff {
+            FORMAT_ARGB8888 => page.pixels.extend_from_slice(pixels),
+            format => {
+                for pixel in pixels.as_chunks::<2>().0 {
+                    let v = u16::from_le_bytes(*pixel);
+                    let channel =
+                        |shift: u32, mask: u16| (((v >> shift) & mask) * 255 / mask) as u8;
+                    let bgra = match format {
+                        3 => [
+                            channel(0, 31),
+                            channel(5, 31),
+                            channel(10, 31),
+                            channel(15, 1),
+                        ],
+                        4 => [channel(0, 31), channel(5, 63), channel(11, 31), 255],
+                        7 => [
+                            channel(0, 15),
+                            channel(4, 15),
+                            channel(8, 15),
+                            channel(12, 15),
+                        ],
+                        _ => return false,
+                    };
+                    page.pixels.extend_from_slice(&bgra);
+                }
+            }
+        }
         page.uploads = page.uploads.saturating_add(1);
         if page.classification.is_none() {
-            page.classification = Some(Histogram::of_argb8888(pixels).classify());
+            page.classification = Some(Histogram::of_argb8888(&page.pixels).classify());
         }
         true
     }
@@ -344,8 +380,22 @@ mod tests {
     }
 
     #[test]
+    fn packed_uploads_use_two_bytes_per_pixel() {
+        for (format, value, expected) in [
+            (3, 0xfc00u16, [0, 0, 255, 255]),
+            (4, 0x07e0, [0, 255, 0, 255]),
+            (7, 0x8abc, [204, 187, 170, 136]),
+        ] {
+            let mut table = PageTable::new();
+            table.allocate(7, 1, 1, format).unwrap();
+            assert!(table.upload(7, &value.to_le_bytes()));
+            assert_eq!(table.get(7).unwrap().pixels(), expected);
+        }
+    }
+
+    #[test]
     fn the_page_format_is_the_plugins_argb8888() {
-        assert_eq!(FORMAT_ARGB8888, 0x7d);
+        assert_eq!(FORMAT_ARGB8888, 0x06);
     }
 
     #[test]

@@ -30,6 +30,22 @@ pub struct Config {
     pub acceleration_page: calls::Selection,
     /// When true the material state traffic of the session is written out.
     pub material_trace: bool,
+    /// Enables the bounded, observation-only pre-gather trace.
+    pub pre_gather_trace: bool,
+    /// Opt in to the verified narrow native screen projection SIMD path.
+    pub native_projection_simd: bool,
+    /// Test-only-in-purpose: visually replace only a complete verified queue.
+    pub stock_vertex_preview: bool,
+    /// A bounded preview before driver append; never enabled by default.
+    pub stock_vertex_before_append: bool,
+    /// Samples wall time in the unmodified renderer paths without the detailed gather trace.
+    pub native_mesh_profile: bool,
+    /// Compare a bounded sample of native queue writes without replacing them.
+    pub native_append_shadow: bool,
+    /// Opt in to the experimentally verified native queue fast path.
+    pub native_append_fast: bool,
+    /// Compare stock and accelerated rendering in alternating time windows.
+    pub native_append_ab: bool,
     /// Renderer plug-in the accelerated path waits for.
     pub renderer_plugin: String,
 }
@@ -40,9 +56,18 @@ impl Default for Config {
             enabled: true,
             log_level: 1,
             inject_catalogue: true,
-            accelerate_rendering: true,
-            acceleration_page: calls::Selection::FirstSeen,
+            // Opt in only while visual fidelity and performance are unverified.
+            accelerate_rendering: false,
+            acceleration_page: calls::Selection::All,
             material_trace: false,
+            pre_gather_trace: false,
+            native_projection_simd: false,
+            stock_vertex_preview: false,
+            stock_vertex_before_append: false,
+            native_mesh_profile: false,
+            native_append_shadow: false,
+            native_append_fast: false,
+            native_append_ab: false,
             renderer_plugin: DEFAULT_PLUGIN.to_owned(),
         }
     }
@@ -104,6 +129,46 @@ impl Config {
                         config.material_trace = enabled;
                     }
                 }
+                "pregathertrace" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.pre_gather_trace = enabled;
+                    }
+                }
+                "nativeprojectionsimd" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.native_projection_simd = enabled;
+                    }
+                }
+                "stockvertexpreview" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.stock_vertex_preview = enabled;
+                    }
+                }
+                "stockvertexbeforeappend" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.stock_vertex_before_append = enabled;
+                    }
+                }
+                "nativemeshprofile" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.native_mesh_profile = enabled;
+                    }
+                }
+                "nativeappendshadow" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.native_append_shadow = enabled;
+                    }
+                }
+                "nativeappendfast" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.native_append_fast = enabled;
+                    }
+                }
+                "nativeappendab" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.native_append_ab = enabled;
+                    }
+                }
                 "rendererplugin" if !value.is_empty() => {
                     config.renderer_plugin = value.to_owned();
                 }
@@ -132,15 +197,25 @@ mod tests {
         assert!(config.enabled);
         assert_eq!(config.log_level, 1);
         assert!(
-            config.accelerate_rendering,
-            "acceleration is on when available"
+            !config.accelerate_rendering,
+            "experimental acceleration must not run by default"
         );
-        assert_eq!(config.acceleration_page, calls::Selection::FirstSeen);
+        assert_eq!(config.acceleration_page, calls::Selection::All);
         assert!(
             !config.material_trace,
             "the trace is a diagnostic, not a default"
         );
         assert_eq!(config.renderer_plugin, DEFAULT_PLUGIN);
+        assert!(!config.pre_gather_trace);
+        assert!(!config.native_mesh_profile);
+        assert!(!config.native_append_shadow);
+        assert!(Config::parse("NativeAppendShadow = on").native_append_shadow);
+        assert!(Config::parse("NativeMeshProfile = on").native_mesh_profile);
+        assert!(Config::parse("PreGatherTrace = on").pre_gather_trace);
+        assert!(!config.stock_vertex_preview);
+        assert!(!config.stock_vertex_before_append);
+        assert!(Config::parse("StockVertexBeforeAppend = 1").stock_vertex_before_append);
+        assert!(Config::parse("StockVertexPreview = 1").stock_vertex_preview);
     }
 
     #[test]
@@ -150,6 +225,8 @@ mod tests {
              RendererPlugin = dx7z.dll\n",
         );
         assert!(!config.accelerate_rendering);
+        assert!(Config::parse("AccelerateRendering = 1").accelerate_rendering);
+        assert!(!Config::parse("AccelerateRendering = invalid").accelerate_rendering);
         assert_eq!(config.acceleration_page, calls::Selection::Handle(42));
         assert!(config.material_trace);
         assert_eq!(config.renderer_plugin, "dx7z.dll");
@@ -159,11 +236,11 @@ mod tests {
     fn the_page_selection_falls_back_to_automatic() {
         assert_eq!(
             Config::parse("AccelerationPage = auto").acceleration_page,
-            calls::Selection::FirstSeen
+            calls::Selection::All
         );
         assert_eq!(
             Config::parse("AccelerationPage = nonsense").acceleration_page,
-            calls::Selection::FirstSeen
+            calls::Selection::All
         );
     }
 

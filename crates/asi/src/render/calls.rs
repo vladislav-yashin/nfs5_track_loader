@@ -272,15 +272,19 @@ impl Batch {
         stride: u32,
         indices: Option<&[i32]>,
     ) -> Result<Self, Rejection> {
-        let corners = triangles(topology, count, vertices.len(), stride as usize, indices)?;
+        let mut corners = triangles(topology, count, vertices.len(), stride as usize, indices)?;
+        let first = corners.iter().copied().min().unwrap_or(0);
         // `triangles` bounded every corner by the readable span, so the highest
         // one names the last vertex the batch needs.
         let needed = corners
             .iter()
             .max()
             .map_or(0, |highest| *highest as usize + 1);
+        for index in &mut corners {
+            *index -= first;
+        }
         Ok(Self {
-            vertices: vertices[..needed * stride as usize].to_vec(),
+            vertices: vertices[first as usize * stride as usize..needed * stride as usize].to_vec(),
             stride,
             indices: corners,
         })
@@ -298,8 +302,8 @@ impl Batch {
 pub enum Selection {
     /// The page handle given in the configuration.
     Handle(u32),
-    /// The first page a track submission is drawn with.
-    FirstSeen,
+    /// Every bound page that has a supported upload.
+    All,
 }
 
 impl Selection {
@@ -307,71 +311,16 @@ impl Selection {
     #[must_use]
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "" | "auto" => Self::FirstSeen,
-            other => other
-                .parse::<u32>()
-                .map_or(Self::FirstSeen, Selection::Handle),
+            "" | "auto" => Self::All,
+            other => other.parse::<u32>().map_or(Self::All, Selection::Handle),
         }
     }
 }
 
-/// Resolves the page the accelerated path takes over, once per session.
-#[derive(Debug, Clone)]
-pub struct PageChoice {
-    selection: Selection,
-    chosen: Option<u32>,
-}
-
-impl PageChoice {
-    /// A choice that has not settled on a page yet.
-    #[must_use]
-    pub fn new(selection: Selection) -> Self {
-        let chosen = match selection {
-            Selection::Handle(handle) => Some(handle),
-            Selection::FirstSeen => None,
-        };
-        Self { selection, chosen }
-    }
-
-    /// The page that is taken over, once known.
-    #[must_use]
-    pub fn chosen(&self) -> Option<u32> {
-        self.chosen
-    }
-
-    /// Reopens the automatic selection, keeping the configured kind.
-    ///
-    /// The front end binds menu pages long before a race, so a choice carried over
-    /// from the menu names a page the race never draws and no submission of that
-    /// session is ever absorbed. A session boundary reopens it, and the first
-    /// attributed submission of the new session settles it again.
-    pub fn reset(&mut self) {
-        self.chosen = match self.selection {
-            Selection::Handle(handle) => Some(handle),
-            Selection::FirstSeen => None,
-        };
-    }
-
-    /// `true` when geometry drawn with `handle` belongs to the accelerated page.
-    ///
-    /// The automatic selection settles on the first submission, and only that
-    /// submission's page is taken over afterwards, so the accelerated path can
-    /// never widen to a second page on its own.
-    pub fn absorbs(&mut self, handle: Option<u32>) -> bool {
-        let Some(handle) = handle else {
-            return false;
-        };
-        match self.chosen {
-            Some(chosen) => chosen == handle,
-            None => {
-                if self.selection == Selection::FirstSeen {
-                    self.chosen = Some(handle);
-                    true
-                } else {
-                    false
-                }
-            }
-        }
+impl Selection {
+    /// Match each currently bound page independently. A numeric override only accepts its page.
+    pub fn accepts(self, handle: u32) -> bool {
+        handle != 0 && (self == Self::All || self == Self::Handle(handle))
     }
 }
 
@@ -560,32 +509,19 @@ mod tests {
     }
 
     #[test]
-    fn the_automatic_page_settles_on_the_first_submission() {
-        let mut choice = PageChoice::new(Selection::FirstSeen);
-        assert_eq!(choice.chosen(), None);
-        assert!(choice.absorbs(Some(7)));
-        assert_eq!(choice.chosen(), Some(7));
-        assert!(choice.absorbs(Some(7)));
-        assert!(!choice.absorbs(Some(8)), "a second page is forwarded");
-        assert!(!choice.absorbs(None));
-        assert_eq!(choice.chosen(), Some(7));
-    }
-
-    #[test]
-    fn a_configured_page_is_taken_over_and_no_other() {
-        let mut choice = PageChoice::new(Selection::Handle(9));
-        assert_eq!(choice.chosen(), Some(9));
-        assert!(choice.absorbs(Some(9)));
-        assert!(!choice.absorbs(Some(7)));
-        assert!(!choice.absorbs(None));
+    fn page_selection_follows_each_bind() {
+        for handle in [7, 0, 9, 7] {
+            assert_eq!(Selection::All.accepts(handle), handle != 0);
+            assert_eq!(Selection::Handle(9).accepts(handle), handle == 9);
+        }
     }
 
     #[test]
     fn the_page_selection_parses_the_configuration_value() {
-        assert_eq!(Selection::parse("auto"), Selection::FirstSeen);
-        assert_eq!(Selection::parse(""), Selection::FirstSeen);
+        assert_eq!(Selection::parse("auto"), Selection::All);
+        assert_eq!(Selection::parse(""), Selection::All);
         assert_eq!(Selection::parse(" 42 "), Selection::Handle(42));
-        assert_eq!(Selection::parse("not a number"), Selection::FirstSeen);
+        assert_eq!(Selection::parse("not a number"), Selection::All);
     }
 
     #[test]
@@ -638,6 +574,16 @@ mod tests {
         // Only the vertices the submission refers to are copied: the highest
         // index is 4, so five vertices come along.
         assert_eq!(batch.vertices.len(), 5 * 32);
+    }
+
+    #[test]
+    fn high_staging_indices_do_not_copy_the_unused_prefix() {
+        let vertices = vec![3; 1003 * 40];
+        let batch =
+            Batch::from_submission(Topology::Mesh, 1, &vertices, 40, Some(&[1002, 1000, 1001]))
+                .unwrap();
+        assert_eq!(batch.vertices.len(), 3 * 40);
+        assert_eq!(batch.indices, [2, 0, 1]);
     }
 
     #[test]

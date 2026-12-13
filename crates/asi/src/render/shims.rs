@@ -116,8 +116,28 @@ static MISS_COUNT: [AtomicU32; MISS_SLOTS] = [const { AtomicU32::new(0) }; MISS_
 /// Where the next new miss goes: the table evicts round-robin, so a front-end
 /// warm-up cannot crowd out the addresses a race produces afterwards.
 static MISS_NEXT: AtomicUsize = AtomicUsize::new(0);
-/// When a draw-family call last arrived, so a session boundary is visible here.
+/// Observed on the reporting path, not by reading the clock on every draw.
+static LAST_DRAW_TOTAL: AtomicU64 = AtomicU64::new(0);
 static DRAWS_AT: AtomicU64 = AtomicU64::new(0);
+static FRAME_FLIPS: AtomicU32 = AtomicU32::new(0);
+
+/// Sample one rejection per 1024 attributed submissions to keep diagnostics cheap.
+const GATE_SAMPLE_MASK: u64 = 1023;
+static GATE_SAMPLES: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+#[repr(usize)]
+enum Gate {
+    Stock,
+    Selection,
+    Menu,
+    Frame,
+    Texture,
+}
+
+fn sample_gate(sampled: bool, gate: Gate) {
+    if sampled && log::trace_enabled() {
+        GATE_SAMPLES[gate as usize].fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// The caller's return address, stored by the naked shims before the tail jump.
 ///
@@ -129,7 +149,7 @@ static PIPELINE: AtomicUsize = AtomicUsize::new(0);
 /// Set when the pipeline could not be created, so it is attempted once.
 static PIPELINE_FAILED: AtomicBool = AtomicBool::new(false);
 /// The page this milestone takes over.
-static PAGE: Shared<Option<calls::PageChoice>> = Shared::new(None);
+static PAGE: Shared<Option<calls::Selection>> = Shared::new(None);
 /// The logical frame the engine draws, from its own `window`/`setvideomode`/`clip`.
 static FRAME: Shared<Frame> = Shared::new(Frame::EMPTY);
 /// The texture pages the engine allocated and uploaded.
@@ -148,20 +168,19 @@ const TRACE_CALL_INTERVAL: u64 = 4096;
 const TRACE_FLUSH_INTERVAL: Duration = Duration::from_millis(1000);
 /// How long a gap in the traffic separates two race sessions.
 const TRACE_SESSION_GAP: Duration = Duration::from_secs(8);
-/// Which argument of the upload was last reported as holding the pixels.
-static UPLOAD_ARGUMENT_CHOICE: AtomicU32 = AtomicU32::new(0);
 /// Set once a submission naming an unreadable span has been reported.
 static UNREADABLE_SUBMISSION_REPORTED: AtomicBool = AtomicBool::new(false);
 /// Set once an upload with no readable argument has been reported.
 static UPLOAD_UNREADABLE_REPORTED: AtomicBool = AtomicBool::new(false);
-/// The upload.s pixel buffer was its second argument.
-const SECOND_ARGUMENT: u32 = 1;
-/// The upload.s pixel buffer was its third argument.
-const THIRD_ARGUMENT: u32 = 2;
 /// Set once a failed write has been reported.
 static TRACE_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
-/// Set once the taken-over page has been logged.
-static PAGE_REPORTED: AtomicBool = AtomicBool::new(false);
+/// Whether the last track geometry file opened successfully was a package.
+static CUSTOM_TRACK: AtomicBool = AtomicBool::new(false);
+
+pub fn select_track(custom: bool) {
+    CUSTOM_TRACK.store(custom, Ordering::Release);
+}
+
 /// Set once the first absorbed submission has been logged.
 static FIRST_ABSORB_REPORTED: AtomicBool = AtomicBool::new(false);
 /// The clock the flushes are measured against.
@@ -172,10 +191,6 @@ static TRACE_WRITTEN_AT: AtomicU64 = AtomicU64::new(0);
 static TRACE_CALLED_AT: AtomicU64 = AtomicU64::new(0);
 /// When the frame statistics were last logged.
 static STATS_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
-/// Set when a second `THRASH_opendll` or a video-mode change invalidated the
-/// device objects, so the next draw rebuilds them.
-static STALE: AtomicBool = AtomicBool::new(true);
-
 type SetStateFn = unsafe extern "system" fn(u32, u32);
 type GetStateFn = unsafe extern "system" fn(u32) -> u32;
 type SetTextureFn = unsafe extern "system" fn(u32);
@@ -638,7 +653,6 @@ unsafe fn flush_trace_if_due(calls: Option<u64>) {
         // The session that just ended owns the misses, the handles and the page it settled on.
         reset_misses();
         reset_handles();
-        reset_page_choice();
     }
     let elapsed = now.saturating_sub(TRACE_WRITTEN_AT.load(Ordering::SeqCst));
     let by_calls = calls.is_some_and(|calls| calls.is_multiple_of(TRACE_CALL_INTERVAL));
@@ -649,15 +663,7 @@ unsafe fn flush_trace_if_due(calls: Option<u64>) {
 
 /// Selects the page this milestone takes over.
 pub fn select_page(selection: calls::Selection) {
-    unsafe { *PAGE.get() = Some(calls::PageChoice::new(selection)) };
-}
-
-/// The page taken over, once it has been seen.
-#[must_use]
-pub fn chosen_page() -> Option<u32> {
-    unsafe { PAGE.get() }
-        .as_ref()
-        .and_then(calls::PageChoice::chosen)
+    unsafe { *PAGE.get() = Some(selection) };
 }
 
 /// `setstate@8`, observed and forwarded.
@@ -848,14 +854,18 @@ unsafe extern "system" fn tupdate(handle: u32, first: u32, second: u32) -> i32 {
         let call: TupdateFn = unsafe { core::mem::transmute(original) };
         unsafe { call(handle, first as *const u8, second) }
     };
-    let Some(pixels) = (unsafe { pixel_argument(handle, first, second) }) else {
+    if result == 0 {
+        return result;
+    }
+    let Some((pixels, bytes)) = (unsafe { pixel_argument(handle, first) }) else {
         return result;
     };
+    unsafe { forget_texture(handle) };
     let mut settled = None;
     if let Some(pages) = unsafe { PAGES.get() }.as_mut()
         && let Some(meta) = pages.get(handle).map(|page| page.meta())
     {
-        let pixels = unsafe { core::slice::from_raw_parts(pixels, meta.bytes()) };
+        let pixels = unsafe { core::slice::from_raw_parts(pixels, bytes) };
         if pages.upload(handle, pixels) {
             settled = pages.get(handle).and_then(|page| {
                 page.classification()
@@ -865,7 +875,9 @@ unsafe extern "system" fn tupdate(handle: u32, first: u32, second: u32) -> i32 {
     }
     if let Some((class, meta, uploads)) = settled {
         // The page's pixels changed, so our own copy of them is stale.
-        unsafe { forget_texture(handle) };
+        if uploads != 1 {
+            return result;
+        }
         log::info(format!(
             "page {handle} ({}x{}) classified {} after {uploads} upload(s): the histogram \
              decides the blend state, not a material record",
@@ -877,60 +889,22 @@ unsafe extern "system" fn tupdate(handle: u32, first: u32, second: u32) -> i32 {
     result
 }
 
-/// Picks the argument of `tupdate@12` that carries the pixels, and refuses to
-/// read anything that is not committed memory.
-///
-/// The upload's argument order has not been established from the disassembly:
-/// `DIS/` is not in the local reference checkout, so the shape of the call is
-/// unverified. Dereferencing the wrong argument would not corrupt a picture, it
-/// would take the game down, so the argument is chosen by asking the operating
-/// system whether the range is readable for the page's size. Both candidate
-/// arguments are offered, the first that answers is used, and the choice is
-/// logged once so a recorded session settles the question.
-///
-/// # Safety
-///
-/// Only the render thread may call this, with the arguments the engine passed.
-unsafe fn pixel_argument(handle: u32, first: u32, second: u32) -> Option<*const u8> {
+/// The second ABI argument points to the top mip. The third is a palette.
+unsafe fn pixel_argument(handle: u32, pixels: u32) -> Option<(*const u8, usize)> {
     let bytes = unsafe { PAGES.get() }
         .as_ref()?
-        .get(handle)
-        .map(|page| page.meta().bytes())?;
-    if bytes == 0 {
+        .get(handle)?
+        .meta()
+        .upload_bytes()?;
+    if (pixels as usize) < MINIMUM_UPLOAD_POINTER
+        || !crate::iat::is_readable(pixels as usize, bytes)
+    {
+        if !UPLOAD_UNREADABLE_REPORTED.swap(true, Ordering::Relaxed) {
+            log::warn("texture upload has no readable pixel buffer");
+        }
         return None;
     }
-    // The declaration is unverified, so both candidates are offered. The labels
-    // follow the C signature `tupdate( handle, second, third )`.
-    for (label, value) in [("second", first), ("third", second)] {
-        let pointer = value as usize;
-        // A small integer is a level, a stride or a format, never a buffer.
-        if pointer < MINIMUM_UPLOAD_POINTER {
-            continue;
-        }
-        if crate::iat::is_readable(pointer, bytes) {
-            // Reported whenever the choice changes rather than once, so a page
-            // that first failed the probe still says which argument worked.
-            let choice = match label {
-                "second" => SECOND_ARGUMENT,
-                _ => THIRD_ARGUMENT,
-            };
-            if UPLOAD_ARGUMENT_CHOICE.swap(choice, Ordering::SeqCst) != choice {
-                log::info(format!(
-                    "page {handle}: the upload's pixel buffer is its {label} argument at \
-                     {pointer:#010X} ({bytes} bytes); the argument order of tupdate@12 is \
-                     recorded as an open question until the disassembly confirms it"
-                ));
-            }
-            return Some(pointer as *const u8);
-        }
-    }
-    if !UPLOAD_UNREADABLE_REPORTED.swap(true, Ordering::SeqCst) {
-        log::warn(format!(
-            "page {handle}: neither argument of the upload is a readable buffer of {bytes} \
-             bytes, so the page pixels are not captured; geometry on it is forwarded"
-        ));
-    }
-    None
+    Some((pixels as *const u8, bytes))
 }
 
 /// Below this address, an argument is a number rather than a buffer.
@@ -938,10 +912,10 @@ const MINIMUM_UPLOAD_POINTER: usize = 0x1_0000;
 
 /// `tfree@4`, observed and forwarded.
 unsafe extern "system" fn tfree(handle: u32) -> i32 {
+    unsafe { forget_texture(handle) };
     if let Some(pages) = unsafe { PAGES.get() }.as_mut() {
         pages.free(handle);
     }
-    unsafe { forget_texture(handle) };
     let original = ORIGINAL_TFREE.load(Ordering::SeqCst);
     if original == 0 {
         return 0;
@@ -960,6 +934,7 @@ unsafe extern "system" fn page_flip() -> i32 {
     unsafe { sample_engine_frame() };
     unsafe { flush_frame("pageflip") };
     unsafe { flush_trace_if_due(None) };
+    FRAME_FLIPS.fetch_add(1, Ordering::Relaxed);
     unsafe { report_stats() };
     let original = ORIGINAL_PAGE_FLIP.load(Ordering::SeqCst);
     if original == 0 {
@@ -1080,19 +1055,6 @@ fn reset_handles() {
     HANDLE_RING_NEXT.store(0, Ordering::Relaxed);
 }
 
-/// Reopens the automatic page choice, so each session settles on its own page.
-///
-/// `Selection::FirstSeen` settles on the first submission it sees, and the front
-/// end binds menu pages minutes before a race: a choice kept for the whole process
-/// would name a menu page the race never draws. The settle line is reopened with
-/// it, so the log names the page each session actually took over.
-fn reset_page_choice() {
-    if let Some(choice) = unsafe { PAGE.get() }.as_mut() {
-        choice.reset();
-    }
-    PAGE_REPORTED.store(false, Ordering::SeqCst);
-}
-
 /// The handles `talloc@20` returned most recently, oldest first.
 fn handle_report() -> String {
     let mut oldest = HANDLE_RING_NEXT.load(Ordering::Relaxed) % HANDLE_SLOTS;
@@ -1151,6 +1113,10 @@ unsafe extern "system" fn draw_tristrip() {
     );
 }
 
+unsafe extern "system" fn before_other_draw() {
+    unsafe { flush_pending("other driver draw") };
+}
+
 /// One counting gate: counts the call with its caller, then runs the entry.
 ///
 /// Generated for the draw entries this build does not absorb through, so a
@@ -1163,7 +1129,9 @@ macro_rules! counting_gate {
         unsafe extern "system" fn $name() {
             core::arch::naked_asm!(
                 "inc dword ptr [{count}]",
+                "call {flush}",
                 "jmp dword ptr [{original}]",
+                flush = sym before_other_draw,
                 count = sym $count,
                 original = sym $original,
             );
@@ -1234,11 +1202,12 @@ unsafe fn absorb(
     indices: *const i32,
 ) -> bool {
     DRAW_TOTAL.fetch_add(1, Ordering::Relaxed);
-    DRAWS_AT.store(now_ms(), Ordering::SeqCst);
+
     let absorbed = unsafe { try_absorb(topology, return_address, count, vertices, indices) };
     if absorbed {
         DRAW_ABSORBED.fetch_add(1, Ordering::Relaxed);
     } else {
+        unsafe { flush_pending("forwarded draw") };
         DRAW_FORWARDED.fetch_add(1, Ordering::Relaxed);
     }
     absorbed
@@ -1261,30 +1230,30 @@ unsafe fn try_absorb(
         note_miss(return_address, outer);
         return false;
     };
-    DRAW_ATTRIBUTED.fetch_add(1, Ordering::Relaxed);
+    let sampled = DRAW_ATTRIBUTED.fetch_add(1, Ordering::Relaxed) & GATE_SAMPLE_MASK == 0;
     if vertices.is_null() || count <= 0 {
         return false;
     }
-    let Some(choice) = unsafe { PAGE.get() }.as_mut() else {
-        return false;
-    };
-    let texture = CURRENT_TEXTURE.load(Ordering::SeqCst);
-    // Nothing bound is not a page: `0` is an unbind, and passing it on would let an
-    // early unbind settle an automatic selection on a handle no page can have,
-    // switching the takeover off for the rest of the session.
-    if !choice.absorbs((texture != 0).then_some(texture)) {
+    let texture = CURRENT_TEXTURE.load(Ordering::Relaxed);
+    if !CUSTOM_TRACK.load(Ordering::Acquire) {
+        sample_gate(sampled, Gate::Stock);
         return false;
     }
-    if !PAGE_REPORTED.swap(true, Ordering::SeqCst)
-        && let Some(page) = chosen_page()
-    {
-        log::info(format!(
-            "accelerated page settled on texture handle {page}: geometry drawn with it is \
-             taken over, everything else is forwarded"
-        ));
+    if !unsafe { *PAGE.get() }.is_some_and(|selection| selection.accepts(texture)) {
+        sample_gate(sampled, Gate::Selection);
+        return false;
     }
-
+    // FRONT_END is the presumed menu pointer in the guarded USA 3.5 executable.
+    if unsafe { crate::patch::read_u32(0x0065_B928) } != 0 {
+        sample_gate(sampled, Gate::Menu);
+        return false;
+    }
+    if settings().is_none() {
+        sample_gate(sampled, Gate::Frame);
+        return false;
+    }
     let Some(texture) = (unsafe { page_texture(texture) }) else {
+        sample_gate(sampled, Gate::Texture);
         return false;
     };
     DRAW_KNOWN_PAGE.fetch_add(1, Ordering::Relaxed);
@@ -1353,28 +1322,12 @@ unsafe fn try_absorb(
         class: texture.class,
         clip: current_clip(),
     };
-    // One line per submission, behind the material trace switch: it is what tells
-    // a recorded lap whether the engine interleaves pages within a frame, which is
-    // the question the batching policy turns on.
-    if unsafe { TRACE.get() }.is_some() && log::trace_enabled() {
-        log::trace(format!(
-            "submission page {} as {} from {}: {} triangle(s), clip [{}, {}, {}, {}]",
-            key.page,
-            key.class.word(),
-            caller.name,
-            batch.triangles(),
-            key.clip[0],
-            key.clip[1],
-            key.clip[2],
-            key.clip[3]
-        ));
-    }
     let Some(batcher) = unsafe { BATCHER.get() }.as_mut() else {
         return false;
     };
     let accepted = batcher.push(key, &batch);
     if accepted.stored_triangles == 0 {
-        unsafe { note_forwarded(topology, count) };
+        let _ = unsafe { draw_buckets(pipeline, &accepted.ready) };
         return false;
     }
     // The one line that says the takeover is taking geometry, not just installed:
@@ -1449,10 +1402,10 @@ unsafe fn flush_pending(reason: &str) -> bool {
     let Some(batcher) = unsafe { BATCHER.get() }.as_mut() else {
         return true;
     };
-    let buckets = batcher.flush();
-    if buckets.is_empty() {
+    if batcher.open_buckets() == 0 {
         return true;
     }
+    let buckets = batcher.flush();
     let Some(pipeline) = pipeline() else {
         return true;
     };
@@ -1487,16 +1440,13 @@ fn pipeline() -> Option<&'static Pipeline> {
 /// Creates the pipeline once, on the captured device, and again after the device
 /// was replaced.
 fn ensure_pipeline() -> bool {
-    if STALE.swap(false, Ordering::SeqCst) {
-        unsafe { release_pipeline() };
-    }
-    if PIPELINE.load(Ordering::SeqCst) != 0 {
-        return true;
-    }
     // A pipeline that cannot be built stays unbuilt: the failure is reported
     // once and no later submission retries it or logs again.
     if PIPELINE_FAILED.load(Ordering::SeqCst) {
         return false;
+    }
+    if PIPELINE.load(Ordering::SeqCst) != 0 {
+        return true;
     }
     let Some((device, context)) = capture::captured() else {
         return false;
@@ -1547,9 +1497,6 @@ unsafe fn release_pipeline() {
     }
     PIPELINE_FAILED.store(false, Ordering::SeqCst);
     unsafe { drop_textures() };
-    if let Some(pages) = unsafe { PAGES.get() }.as_mut() {
-        pages.clear();
-    }
     if let Some(batcher) = unsafe { BATCHER.get() }.as_mut() {
         *batcher = new_batcher();
     }
@@ -1561,10 +1508,9 @@ unsafe fn release_pipeline() {
 ///
 /// Only the render thread may call this.
 pub unsafe fn invalidate() {
-    STALE.store(true, Ordering::SeqCst);
     // A video-mode change or a second plug-in load may also arrive before the
     // next frame, so the held geometry is drawn while it is still valid.
-    unsafe { flush_pending("mode change") };
+    unsafe { release_pipeline() };
 }
 
 /// Forgets everything this process learned about the plug-in's device.
@@ -1639,11 +1585,54 @@ struct PageView {
 /// The class to treat a page as when its pixels have not been seen.
 const UNCAPTURED_CLASS: Class = Class::Blended;
 
-/// Our texture and view for `handle`, creating them on first use.
+/// Uploads a captured BGRA page and creates its shader-resource view.
 ///
 /// # Safety
 ///
-/// Only the render thread may call this, with a captured device.
+/// The device must be a live D3D11 device.
+pub(super) unsafe fn create_page_texture(
+    device: Com,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Option<(Com, Com)> {
+    use crate::render::d3d11;
+    let pitch = width.checked_mul(4)?;
+    if width == 0 || height == 0 || pixels.len() != pitch.checked_mul(height)? as usize {
+        return None;
+    }
+    let texture = unsafe {
+        device.create_texture_2d(
+            &d3d11::Texture2DDesc {
+                width,
+                height,
+                mip_levels: 1,
+                array_size: 1,
+                format: d3d11::format::B8G8R8A8_UNORM,
+                // The driver rejects Count=0; the derived default is not valid.
+                sample: d3d11::SampleDesc {
+                    count: 1,
+                    quality: 0,
+                },
+                usage: d3d11::USAGE_IMMUTABLE,
+                bind_flags: d3d11::BIND_SHADER_RESOURCE,
+                ..d3d11::Texture2DDesc::default()
+            },
+            Some(&d3d11::SubresourceData {
+                data: pixels.as_ptr(),
+                pitch,
+                slice_pitch: 0,
+            }),
+        )
+    }?;
+    let Some(view) = (unsafe { device.create_shader_resource_view(texture, core::ptr::null()) })
+    else {
+        unsafe { texture.release() };
+        return None;
+    };
+    Some((texture, view))
+}
+
 unsafe fn page_texture(handle: u32) -> Option<PageView> {
     let class = unsafe { PAGES.get() }
         .as_ref()
@@ -1666,26 +1655,7 @@ unsafe fn page_texture(handle: u32) -> Option<PageView> {
     if pixels.is_empty() {
         return None;
     }
-    let texture = unsafe {
-        device.create_texture_2d(
-            &crate::render::d3d11::Texture2DDesc {
-                width: meta.width,
-                height: meta.height,
-                mip_levels: 1,
-                array_size: 1,
-                format: crate::render::d3d11::format::B8G8R8A8_UNORM,
-                usage: crate::render::d3d11::USAGE_IMMUTABLE,
-                bind_flags: crate::render::d3d11::BIND_SHADER_RESOURCE,
-                ..crate::render::d3d11::Texture2DDesc::default()
-            },
-            Some(&crate::render::d3d11::SubresourceData {
-                data: pixels.as_ptr().cast_mut(),
-                pitch: meta.width * 4,
-                slice_pitch: 0,
-            }),
-        )
-    }?;
-    let view = unsafe { device.create_shader_resource_view(texture, core::ptr::null()) }?;
+    let (texture, view) = unsafe { create_page_texture(device, meta.width, meta.height, pixels) }?;
     let textures = unsafe { TEXTURES.get() }.get_or_insert_with(HashMap::new);
     textures.insert(handle, PageTexture { texture, view });
     log::info(format!(
@@ -1751,17 +1721,34 @@ unsafe fn report_stats() {
         return;
     }
     STATS_LOGGED_AT.store(now, Ordering::SeqCst);
+    let draws = DRAW_TOTAL.load(Ordering::Relaxed);
+    if LAST_DRAW_TOTAL.swap(draws, Ordering::Relaxed) != draws {
+        DRAWS_AT.store(now, Ordering::Relaxed);
+    }
+    let flips = FRAME_FLIPS.swap(0, Ordering::Relaxed);
     // A gap in the draw traffic is the menu between two races: what the previous
     // session missed, allocated and settled on says nothing about this one.
     if now.saturating_sub(DRAWS_AT.load(Ordering::SeqCst)) >= TRACE_SESSION_GAP.as_millis() as u64 {
         reset_misses();
         reset_handles();
-        reset_page_choice();
     }
     if !log::trace_enabled() {
         return;
     }
     let stats = batcher.stats();
+    let gates = GATE_SAMPLES
+        .each_ref()
+        .map(|count| count.swap(0, Ordering::Relaxed));
+    log::trace(format!(
+        "race gates (sampled, last window): stock={}, selection={}, menu={}, frame={}, texture={}; page flips={} in {} ms",
+        gates[0],
+        gates[1],
+        gates[2],
+        gates[3],
+        gates[4],
+        flips,
+        now.saturating_sub(last)
+    ));
     log::trace(format!(
         "frame counters: {} bucket(s), {} draw(s), {} absorbed triangle(s), {} forwarded",
         stats.buckets, stats.draws, stats.absorbed_triangles, stats.forwarded_triangles
@@ -2128,7 +2115,7 @@ mod tests {
         let _serial = serial();
         install_recorders();
         reset();
-        select_page(calls::Selection::FirstSeen);
+        select_page(calls::Selection::All);
         let vertices = [0_u8; 120];
         // A return address outside every geometry submitter, and no frame above it
         // that would be attributed instead.
@@ -2147,7 +2134,7 @@ mod tests {
         let _serial = serial();
         install_recorders();
         reset();
-        select_page(calls::Selection::FirstSeen);
+        select_page(calls::Selection::All);
         let vertices = [0_u8; 120];
         // Attributed to FUN_00540ce0, but no page texture exists yet, so the
         // session must render exactly as it does without acceleration.
@@ -2156,105 +2143,6 @@ mod tests {
         let forwarded = FORWARDED.lock().expect("not poisoned").clone();
         assert_eq!(forwarded.draw.len(), 1);
         assert_eq!(forwarded.draw[0].0, 1);
-    }
-
-    #[test]
-    fn an_unbound_texture_does_not_settle_the_page_choice() {
-        // The sequence the review named: an unbind, then the first attributed
-        // submission. Passing `0` through as a page would settle the automatic
-        // selection on a handle no page has and switch the takeover off for the
-        // whole session.
-        let _serial = serial();
-        install_recorders();
-        reset();
-        select_page(calls::Selection::FirstSeen);
-        CURRENT_TEXTURE.store(0, Ordering::SeqCst);
-        let vertices = [0_u8; 120];
-        RETURN_ADDRESS.store(0x0054_22FB, Ordering::SeqCst);
-        CALLER_FRAME.store(0, Ordering::SeqCst);
-        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
-        assert_eq!(
-            chosen_page(),
-            None,
-            "nothing bound is not a page: the choice is still open"
-        );
-        assert_eq!(
-            FORWARDED.lock().expect("not poisoned").draw.len(),
-            1,
-            "and the submission went to the plug-in as before"
-        );
-    }
-
-    #[test]
-    fn a_bound_texture_still_settles_the_page_choice() {
-        let _serial = serial();
-        install_recorders();
-        reset();
-        select_page(calls::Selection::FirstSeen);
-        CURRENT_TEXTURE.store(0x0034_2000, Ordering::SeqCst);
-        let vertices = [0_u8; 120];
-        RETURN_ADDRESS.store(0x0054_22FB, Ordering::SeqCst);
-        CALLER_FRAME.store(0, Ordering::SeqCst);
-        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
-        assert_eq!(
-            chosen_page(),
-            Some(0x0034_2000),
-            "the first attributed submission of a bound page settles it"
-        );
-    }
-
-    #[test]
-    fn a_front_end_page_choice_is_reopened_at_a_session_boundary() {
-        // The front end binds menu pages minutes before a race. A choice kept for
-        // the whole process would name a menu page the race never draws, and every
-        // submission of the race would be forwarded.
-        let _serial = serial();
-        install_recorders();
-        reset();
-        select_page(calls::Selection::FirstSeen);
-        let vertices = [0_u8; 120];
-        RETURN_ADDRESS.store(0x0054_22FB, Ordering::SeqCst);
-        CALLER_FRAME.store(0, Ordering::SeqCst);
-
-        // The menu settles the choice on a front-end page.
-        CURRENT_TEXTURE.store(0x0034_8000, Ordering::SeqCst);
-        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
-        assert_eq!(
-            chosen_page(),
-            Some(0x0034_8000),
-            "the menu's page is what the process would otherwise keep"
-        );
-
-        // The session boundary the log sees - a gap in the draw traffic.
-        reset_page_choice();
-        assert_eq!(
-            chosen_page(),
-            None,
-            "the new session starts with an open choice"
-        );
-
-        // The race's own page settles it again.
-        CURRENT_TEXTURE.store(0x0034_9000, Ordering::SeqCst);
-        unsafe { mesh_handler(1, vertices.as_ptr(), core::ptr::null()) };
-        assert_eq!(
-            chosen_page(),
-            Some(0x0034_9000),
-            "the new session settles on the page it actually binds"
-        );
-    }
-
-    #[test]
-    fn a_configured_page_survives_the_session_boundary() {
-        // Only the automatic choice is reopened: a handle named in the
-        // configuration is the owner's decision, not a guess to be discarded.
-        let _serial = serial();
-        select_page(calls::Selection::Handle(0x1234));
-        reset_page_choice();
-        assert_eq!(chosen_page(), Some(0x1234));
-        assert!(
-            !PAGE_REPORTED.load(Ordering::SeqCst),
-            "the settle line is reopened with the choice"
-        );
     }
 
     #[test]
@@ -2346,19 +2234,6 @@ mod tests {
             .reason()
             .contains("no such export")
         );
-    }
-
-    #[test]
-    fn the_page_choice_settles_on_the_first_taken_over_submission() {
-        let _serial = serial();
-        reset();
-        select_page(calls::Selection::FirstSeen);
-        assert_eq!(chosen_page(), None);
-        unsafe { TRACE.get() };
-        // Recording through `set_texture` is what the engine does before a draw.
-        install_recorders();
-        unsafe { set_texture(0x0034_1000) };
-        assert_eq!(CURRENT_TEXTURE.load(Ordering::SeqCst), 0x0034_1000);
     }
 
     #[test]

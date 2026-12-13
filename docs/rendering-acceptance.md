@@ -64,6 +64,10 @@ Recorded once per session, verbatim:
   record; they are not changed between runs.
 - `nfs5_custom_tracks.ini` next to `Porsche.exe`:
   - `Enabled = 1`, `InjectCatalogue = 1` for every run;
+  - `AccelerateRendering = 0` for the native baseline and `1` for explicit
+    experimental runs (including fallback tests); it is off by default;
+  - `MaterialTrace = 0` for all timing runs; capture material diagnostics
+    separately so synchronous trace writes do not affect the comparison;
   - `LogLevel = 2` for the timing runs, because `LogLevel = 0` writes one line per track resource
     request and distorts frame timing;
   - `LogLevel = 0` only for the separate validation pass that checks resource serving.
@@ -100,13 +104,13 @@ this order, are what to look for in `nfs5_custom_tracks.log` before reading any 
 - `acceleration is active: the first absorbed submission ...` - geometry is being batched for this
   build's own pipeline, not only installed.
 - `frame counters: N bucket(s), M draw(s), ... absorbed triangle(s), ... forwarded` once a second at
-  `LogLevel = 3` - the frame-level confirmation.
+  `LogLevel = 0` - the frame-level confirmation.
 - `draw shims: total=... attributed=... known_page=... absorbed=... forwarded=...`, `draw slots: ...`
   and, when there are any, `attribution misses: <address>x<count>, ...` in the same second - where the
   geometry actually went. A run that shows no absorption is read from these three lines: `total=0`
   means the geometry never reached the two entries this build holds, `attributed=0` with `total>0`
   means the caller list is short and the miss line names the addresses, `known_page=0` with
-  `attributed>0` means the texture was not the chosen page, and `absorbed=0` with `known_page>0`
+  `attributed>0` means the active race, configured page filter or captured texture did not match, and `absorbed=0` with `known_page>0`
   means the submission itself was refused (stride, span or pipeline).
 
 ### Car, route and laps

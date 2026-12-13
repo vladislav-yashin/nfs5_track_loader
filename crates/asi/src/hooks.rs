@@ -6,6 +6,7 @@
 
 use core::ffi::c_void;
 use std::ffi::CString;
+use std::os::windows::io::IntoRawHandle;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -27,6 +28,34 @@ type CreateFileAFn = unsafe extern "system" fn(
 static ORIGINAL_CREATE_FILE_A: AtomicUsize = AtomicUsize::new(0);
 static FILES: OnceLock<VirtualFiles> = OnceLock::new();
 static CRP_ENTRIES: OnceLock<Vec<(String, u32)>> = OnceLock::new();
+static RENDER_PACKAGE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+#[repr(C)]
+pub(crate) struct RenderPackagePaths {
+    geometry: *const u16,
+    textures: *const u16,
+}
+
+/// Returns one snapshot of the loader's current eligible package. Both paths
+/// are zero-terminated and remain allocated for the lifetime of the ASI.
+/// A separate backend must still verify that its draw belongs to the mapping.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn NFS5TrackRenderPackageV1(out: *mut RenderPackagePaths) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    let active = RENDER_PACKAGE.load(Ordering::Acquire);
+    let Some(paths) = FILES.get().and_then(|files| files.render_paths(active)) else {
+        return 0;
+    };
+    unsafe {
+        out.write(RenderPackagePaths {
+            geometry: paths.geometry.as_ptr(),
+            textures: paths.textures.as_ptr(),
+        });
+    }
+    1
+}
 
 /// Installed hooks, kept for the startup log.
 #[derive(Debug, Default)]
@@ -110,6 +139,28 @@ fn original_create_file_a() -> CreateFileAFn {
     unsafe { core::mem::transmute(ORIGINAL_CREATE_FILE_A.load(Ordering::SeqCst)) }
 }
 
+fn external_texture_view_armed() -> bool {
+    unsafe extern "system" {
+        fn GetModuleHandleA(name: *const u8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+    unsafe {
+        let module = GetModuleHandleA(c"nfs5_external_track.asi".as_ptr().cast());
+        if module.is_null() {
+            return false;
+        }
+        let entry = GetProcAddress(
+            module,
+            c"NFS5ExternalTrackNativeTextureViewV1".as_ptr().cast(),
+        );
+        if entry.is_null() {
+            return false;
+        }
+        let armed: extern "C" fn() -> i32 = core::mem::transmute(entry);
+        armed() != 0
+    }
+}
+
 unsafe extern "system" fn create_file_hook(
     name: *const u8,
     desired_access: u32,
@@ -150,6 +201,31 @@ unsafe extern "system" fn create_file_hook(
     let requested = unsafe { read_c_string(name) };
     match files.resolve(&requested) {
         Resolution::Package(id, path) => {
+            if desired_access == 0x8000_0000
+                && disposition == 3
+                && requested
+                    .as_bytes()
+                    .last_chunk::<4>()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(b".fsh"))
+                && files.permits_texture_view(&id, &path)
+                && external_texture_view_armed()
+            {
+                match crate::track_fsh::native_texture_view(&path) {
+                    Ok(Some(file)) => {
+                        let bytes = file.metadata().map_or(0, |metadata| metadata.len());
+                        log::info(format!(
+                            "native FSH view prepared for package '{id}' ({bytes} bytes)"
+                        ));
+                        return file.into_raw_handle();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::warn(format!(
+                            "native FSH view unavailable for package '{id}': {error}"
+                        ));
+                    }
+                }
+            }
             let Ok(target) = CString::new(path.to_string_lossy().as_bytes()) else {
                 log::warn(format!(
                     "package path for '{requested}' is not a valid C string"
@@ -183,7 +259,16 @@ unsafe extern "system" fn create_file_hook(
                     path.display()
                 ));
             }
-            let _ = id;
+            if handle as isize != -1 && requested.to_ascii_lowercase().ends_with(".crp") {
+                let active = files.render_index(&id);
+                RENDER_PACKAGE.store(active.unwrap_or(usize::MAX), Ordering::Release);
+                crate::render::shims::select_track(active.is_some());
+                crate::render::pre_gather::select_track(true);
+                crate::render::projection_batch::select_track(active.is_some());
+                crate::render::mesh_profile::select_track(true);
+                crate::render::append_shadow::select_track(active.is_some());
+                crate::render::mapped_track::observe_package_open(handle, &id);
+            }
             handle
         }
         Resolution::PassThrough(kind) => {
@@ -203,7 +288,7 @@ unsafe extern "system" fn create_file_hook(
                     requested
                 ));
             }
-            unsafe {
+            let handle = unsafe {
                 original(
                     name,
                     desired_access,
@@ -213,7 +298,20 @@ unsafe extern "system" fn create_file_hook(
                     attributes,
                     template,
                 )
+            };
+            if handle as isize != -1
+                && kind == crate::vfs::RequestKind::Track
+                && requested.to_ascii_lowercase().ends_with(".crp")
+            {
+                RENDER_PACKAGE.store(usize::MAX, Ordering::Release);
+                crate::render::shims::select_track(false);
+                crate::render::pre_gather::select_track(false);
+                crate::render::projection_batch::select_track(false);
+                crate::render::mesh_profile::select_track(false);
+                crate::render::append_shadow::select_track(false);
+                crate::render::mapped_track::observe_stock_open();
             }
+            handle
         }
     }
 }

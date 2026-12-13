@@ -24,6 +24,15 @@ pub const S_OK: Result = 0;
 pub struct Com(pub *mut c_void);
 
 impl Com {
+    #[cfg(target_arch = "x86")]
+    pub(crate) unsafe fn context_device(self) -> Com {
+        let call: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) =
+            unsafe { self.method(3) };
+        let mut device = Com::NULL;
+        unsafe { call(self.0, &mut device.0) };
+        device
+    }
+
     /// The null interface.
     pub const NULL: Self = Self(core::ptr::null_mut());
 
@@ -1024,6 +1033,14 @@ impl Com {
         let mut viewports = [Viewport::default(); 1];
         unsafe { call(self.0, &mut count, viewports.as_mut_ptr()) };
         (count, viewports)
+    }
+
+    #[cfg(test)]
+    pub(crate) unsafe fn rs_set_scissor_rect(self, rect: [i32; 4]) {
+        // RSSetScissorRects consumes one C-layout RECT synchronously.
+        let call: unsafe extern "system" fn(*mut c_void, u32, *const [i32; 4]) =
+            unsafe { self.method(45) };
+        unsafe { call(self.0, 1, &rect) };
     }
 
     /// `ID3D11DeviceContext::RSSetState`.

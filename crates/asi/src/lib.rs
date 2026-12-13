@@ -18,6 +18,8 @@ mod iat;
 mod identity;
 #[cfg(target_arch = "x86")]
 mod inject;
+#[cfg(target_arch = "x86")]
+mod location_setup;
 mod log;
 #[cfg(target_arch = "x86")]
 mod patch;
@@ -27,6 +29,8 @@ mod pe;
 mod render;
 #[cfg(target_arch = "x86")]
 mod strings;
+#[cfg(target_arch = "x86")]
+mod track_fsh;
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
 mod trampoline;
 #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
@@ -38,8 +42,8 @@ use std::sync::Once;
 
 use nfs5_custom_tracks_core::{
     CUSTOM_TRACKS_DIR, DiscoveryOptions, FIRST_PACKAGE_TITLE, Package, StockCatalogue,
-    StockCatalogue as Catalogue, discover, encode_record, locate_catalogue, next_free_number,
-    next_free_title, plan_labels,
+    StockCatalogue as Catalogue, discover, encode_record_with_type, locate_catalogue,
+    next_free_number, next_free_title, plan_labels,
 };
 
 static INIT: Once = Once::new();
@@ -196,6 +200,39 @@ fn install_game_layer(
         trace: config.material_trace,
         executable_verified,
     };
+    if executable_verified && config.native_projection_simd && !config.accelerate_rendering {
+        unsafe { render::projection_batch::install() };
+    }
+    // Keep diagnostics and alternate rasterization mutually exclusive.
+    if executable_verified
+        && (config.native_append_shadow || config.native_append_fast || config.native_append_ab)
+        && !config.accelerate_rendering
+        && !config.material_trace
+    {
+        unsafe {
+            render::append_shadow::install(
+                (config.native_append_fast || config.native_append_ab)
+                    && !config.native_append_shadow,
+                config.native_append_ab && !config.native_append_shadow,
+            )
+        };
+    } else if executable_verified
+        && config.native_mesh_profile
+        && !config.accelerate_rendering
+        && !config.material_trace
+    {
+        unsafe { render::mesh_profile::install() };
+    } else if executable_verified && config.pre_gather_trace && !config.accelerate_rendering {
+        unsafe { render::mapped_track::install(module) };
+        unsafe { render::pass_trace::install() };
+        unsafe { render::transform_trace::install() };
+        render::stock_preview::configure(
+            config.stock_vertex_preview,
+            config.stock_vertex_before_append,
+        );
+        unsafe { render::target_trace::install() };
+        unsafe { render::pre_gather::install() };
+    }
     if render::install(module, &acceleration) {
         log::info(
             "accelerated rendering path installed; the dispatch table is rewritten when it verifies",
@@ -205,6 +242,14 @@ fn install_game_layer(
     if !config.inject_catalogue {
         log::info("catalogue injection disabled by configuration");
         return;
+    }
+    if executable_verified && !injection.records.is_empty() {
+        match unsafe { location_setup::install(module) } {
+            Ok(()) => log::info("Location Setup missing-preview guard installed"),
+            Err(error) => log::error(format!(
+                "Location Setup preview fallback is unavailable: {error}"
+            )),
+        }
     }
     match unsafe { inject::install(module, injection.records) } {
         Ok(()) => {}
@@ -281,14 +326,16 @@ fn build_records(stock: Option<&StockCatalogue>, packages: &[Package]) -> Inject
 
     let mut injection = Injection::default();
     for (package, labels) in packages.iter().zip(&plan) {
-        injection.records.push(encode_record(
+        let track_type = package.manifest().track_type;
+        injection.records.push(encode_record_with_type(
             number,
             labels.title,
             package.id(),
             package.name(),
+            track_type,
         ));
         log::info(format!(
-            "record plan: {} -> id {number}, title {}, selector {}",
+            "record plan: {} -> id {number}, title {}, selector {}, track type {track_type:?}",
             package.id(),
             labels.title,
             labels.selector

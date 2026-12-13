@@ -190,6 +190,36 @@ impl Resources {
     }
 }
 
+/// Race format advertised to the game's catalogue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackType {
+    /// Point-to-point race. The game uses one lap.
+    #[default]
+    Sprint,
+    /// Closed circuit with the game's lap controls.
+    Circuit,
+}
+
+fn deserialize_track_type<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TrackType, D::Error> {
+    TrackType::deserialize(deserializer)
+        .map_err(|error| serde::de::Error::custom(format_args!("invalid track_type ({error})")))
+}
+
+fn default_accelerate_rendering() -> bool {
+    true
+}
+
+fn deserialize_accelerate_rendering<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    bool::deserialize(deserializer).map_err(|error| {
+        serde::de::Error::custom(format_args!("invalid accelerate_rendering ({error})"))
+    })
+}
+
 /// Package manifest, version [`SCHEMA_VERSION`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +229,15 @@ pub struct Manifest {
     pub id: String,
     /// Name shown in the circuit list.
     pub name: String,
+    /// Imported as Sprint when absent from a schema 1 package.
+    #[serde(default, deserialize_with = "deserialize_track_type")]
+    pub track_type: TrackType,
+    /// Allows accelerated rendering when the backend supports the package.
+    #[serde(
+        default = "default_accelerate_rendering",
+        deserialize_with = "deserialize_accelerate_rendering"
+    )]
+    pub accelerate_rendering: bool,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
@@ -461,6 +500,8 @@ mod tests {
             schema: SCHEMA_VERSION,
             id: id.into(),
             name: name.into(),
+            track_type: TrackType::Sprint,
+            accelerate_rendering: true,
             version: Some("1.0.0".into()),
             author: Some("author".into()),
             resources: Resources {
@@ -617,6 +658,59 @@ mod tests {
         let json = "\u{feff}{\"schema\":1,\"id\":\"track\",\"name\":\"Track\",\"resources\":{\"geometry\":\"track.crp\",\"textures\":\"track.fsh\",\"edges\":\"track.edg\",\"environment\":\"track.env\",\"map\":\"track.map\",\"start_forward\":\"track_fstart.scn\",\"start_backward\":\"track_bstart.scn\",\"racing_line_forward\":\"track0.lsp\",\"racing_line_backward\":\"track1.lsp\"}}";
         let parsed = Manifest::parse("pkg", json).expect("BOM must be tolerated");
         assert_eq!(parsed.id, "track");
+        assert_eq!(parsed.track_type, TrackType::Sprint);
+    }
+
+    #[test]
+    fn reads_explicit_types_and_rejects_invalid_values() {
+        let json = include_str!("../../../examples/CustomTracks/brands_hatch_indy/manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(json.trim_start_matches('\u{feff}')).unwrap();
+        for (text, expected) in [
+            ("circuit", TrackType::Circuit),
+            ("sprint", TrackType::Sprint),
+        ] {
+            manifest["track_type"] = text.into();
+            let parsed = Manifest::parse("pkg", &manifest.to_string()).unwrap();
+            assert_eq!(parsed.track_type, expected);
+        }
+        for value in [
+            serde_json::json!("oval"),
+            serde_json::json!(1),
+            serde_json::Value::Null,
+        ] {
+            manifest["track_type"] = value;
+            let error = Manifest::parse("pkg", &manifest.to_string()).unwrap_err();
+            assert_eq!(error.code, codes::MANIFEST_INVALID_JSON);
+            assert!(error.message.contains("track_type"), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn acceleration_preference_defaults_on_and_requires_a_boolean() {
+        let json = include_str!("../../../examples/CustomTracks/brands_hatch_indy/manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(json.trim_start_matches('\u{feff}')).unwrap();
+        assert!(
+            Manifest::parse("pkg", &manifest.to_string())
+                .unwrap()
+                .accelerate_rendering
+        );
+        for enabled in [true, false] {
+            manifest["accelerate_rendering"] = enabled.into();
+            let parsed = Manifest::parse("pkg", &manifest.to_string()).unwrap();
+            assert_eq!(parsed.accelerate_rendering, enabled);
+        }
+        for invalid in [
+            serde_json::json!("false"),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+        ] {
+            manifest["accelerate_rendering"] = invalid;
+            let error = Manifest::parse("pkg", &manifest.to_string()).unwrap_err();
+            assert_eq!(error.code, codes::MANIFEST_INVALID_JSON);
+            assert!(error.message.contains("accelerate_rendering"));
+        }
     }
 
     #[test]

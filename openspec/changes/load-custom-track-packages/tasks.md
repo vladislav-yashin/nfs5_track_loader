@@ -10,12 +10,8 @@
 - [x] 2.1 Publish the versioned manifest schema and the required resource set, with a portable example package layout under `docs/`; verify the example matches the loader's accepted fields.
 - [x] 2.2 Implement discovery and validation in a headless library with a CLI entry point: schema version, id and name limits, path containment, duplicate identity, required and optional resources.
 - [x] 2.3 Add fixture packages and tests for a valid package, an unsupported schema, a missing required resource, a duplicate id against stock and against another package, a traversal reference and an over-long id or name.
-- [ ] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
-  - Verified read-only against `nfspu_track_editor` revision `656f6ed3c48d3535b5a34f39287215e8346256e6` (`src/enhanced_export.rs`): schema 1, field names, the 19-character id and name limits, the seven required resources and the optional `cameras` scene match `docs/package-contract.md`.
-  - Stale: the contract gained the required `racing_line_forward` and `racing_line_backward`
-    resources on 2026-12-01, after the earlier verification, so the editor export was never checked
-    against the current field set. 2.4 closes only once the editor's export consumes the same fields
-    (a separate session is implementing that editor change).
+- [x] 2.4 Hand the contract to `nfspu_track_editor` and confirm the export change consumes the same field names and limits.
+  - Compared the current Enhanced exporter with the loader contract. It writes schema 1, enforces the 19-character ID and name limits, and includes the required racing-line pair, optional camera and sky resources, track type, and the optional Boolean acceleration preference. The loader CLI accepted Brands Hatch Indy and Small Race Track against the installed stock catalogue without warnings.
 - [x] 2.5 Add the racing lines to the package contract as required resources: `racing_line_forward`
   is `<id>0.lsp` and `racing_line_backward` is `<id>1.lsp`, the files the engine loads before it
   starts a race. A package that lacks either one is rejected at discovery with a `missing_resource`
@@ -105,6 +101,8 @@
 - [ ] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
 - [x] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
   - Verified on chain tip `b575101`: full `build.ps1` pass (fmt, workspace clippy host and i686 target, workspace tests, 32-bit release build, smoke), artifact identity recorded in `docs/release-notes.md`.
+- [ ] 5.5 Confirm Location Setup accepts a package without preview artwork and still displays stock artwork.
+  - The x86 regression test verifies the normal continuation and the null-result branch, including stack cleanup and the next carousel index. Startup in a staging copy confirmed that the verified splice installs. The player confirmed that Location Setup opens for Brands Hatch Indy. Visual verification of stock artwork with the guard installed is still pending.
 
 ## Session handoff
 

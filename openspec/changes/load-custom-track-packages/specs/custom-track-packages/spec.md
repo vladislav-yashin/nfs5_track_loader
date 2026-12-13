@@ -82,6 +82,12 @@ The loader SHALL list playable custom circuits alongside built-in circuits and s
 - **WHEN** a player with an existing profile adds a second compatible package
 - **THEN** both circuits are available after restart with the same ASI and the original GameData files remain intact
 
+#### Scenario: Open Location Setup without preview artwork
+
+- **WHEN** Location Setup is opened for an installed circuit whose front-end preview artwork is unavailable
+- **THEN** the screen opens with usable race settings and omits the unavailable preview
+- **AND** artwork that the game can load continues to display normally
+
 ### Requirement: Package-provided circuit names
 
 The loader SHALL show the display name from the package manifest for the circuit's reserved label ids, including the selector label, without editing locale files or any built-in string. If the name cannot be provided, the loader SHALL report the condition and SHALL NOT show another circuit's name.

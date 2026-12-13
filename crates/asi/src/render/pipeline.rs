@@ -776,6 +776,99 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires an independently captured local track CRP"]
+    fn immutable_world_buffers_round_trip_via_warp() {
+        use nfs5_custom_tracks_core::static_world::{StaticVertex, StaticWorld};
+        let path = std::env::var_os("NFS5_REFERENCE_CRP").expect("NFS5_REFERENCE_CRP");
+        let file = std::fs::read(path).unwrap();
+        let world = StaticWorld::prepare(1, &file).unwrap();
+        let device = Device::warp();
+        // The serialized layout is explicit. Never upload padding or native
+        // pointers, and do not reinterpret the fourth position word as W.
+        let mut vertices = Vec::with_capacity(std::mem::size_of_val(world.vertices()));
+        for v in world.vertices() {
+            for word in v.position.into_iter().chain(v.uv).chain([v.diffuse]) {
+                vertices.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        let mut indices = Vec::with_capacity(std::mem::size_of_val(world.indices()));
+        for i in world.indices() {
+            indices.extend_from_slice(&i.to_le_bytes());
+        }
+        assert_eq!(size_of::<StaticVertex>(), 28);
+        for (contents, binding) in [
+            (&vertices, d3d11::BIND_VERTEX_BUFFER),
+            (&indices, d3d11::BIND_INDEX_BUFFER),
+        ] {
+            let byte_width = u32::try_from(contents.len()).unwrap();
+            let imm = d3d11::BufferDesc {
+                byte_width,
+                usage: d3d11::USAGE_IMMUTABLE,
+                bind_flags: binding,
+                ..Default::default()
+            };
+            let staging = d3d11::BufferDesc {
+                byte_width,
+                usage: d3d11::USAGE_STAGING,
+                cpu_access_flags: d3d11::CPU_ACCESS_READ,
+                ..Default::default()
+            };
+            let data = d3d11::SubresourceData {
+                data: contents.as_ptr(),
+                ..Default::default()
+            };
+            unsafe {
+                let uploaded = device.device.create_buffer(&imm, Some(&data)).unwrap();
+                let readback = device.device.create_buffer(&staging, None).unwrap();
+                device.context.copy_resource(readback, uploaded);
+                let mapped = device.context.map(readback, 0, d3d11::MAP_READ).unwrap();
+                let exact = core::slice::from_raw_parts(mapped.data, contents.len()) == contents;
+                device.context.unmap(readback, 0);
+                readback.release();
+                uploaded.release();
+                assert!(exact);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86")]
+    #[test]
+    fn captured_track_page_upload_uses_valid_d3d11_descriptor() {
+        let device = Device::warp();
+        let pixels = [0x10, 0x20, 0x30, 0xff].repeat(4);
+        let desc = d3d11::Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            array_size: 1,
+            format: d3d11::format::B8G8R8A8_UNORM,
+            usage: d3d11::USAGE_IMMUTABLE,
+            bind_flags: d3d11::BIND_SHADER_RESOURCE,
+            ..d3d11::Texture2DDesc::default()
+        };
+        let data = d3d11::SubresourceData {
+            data: pixels.as_ptr(),
+            pitch: 8,
+            slice_pitch: 0,
+        };
+        unsafe {
+            assert!(
+                device
+                    .device
+                    .create_texture_2d(&desc, Some(&data))
+                    .is_none()
+            );
+            let (texture, view) =
+                crate::render::shims::create_page_texture(device.device, 2, 2, &pixels)
+                    .expect("runtime descriptor creates a texture and view");
+            view.release();
+            texture.release();
+            device.context.release();
+            device.device.release();
+        }
+    }
+
     /// A page whose texels are distinct so a wrong coordinate is caught.
     fn page(device: &Device) -> (Com, Page) {
         let texels: Vec<[u8; 4]> = (0..16)
@@ -996,6 +1089,799 @@ mod tests {
             .filter(|pixel| **pixel == background)
             .count();
         assert!(background_left > 0, "the background must still be visible");
+
+        unsafe {
+            pipeline.release();
+            view.release();
+        }
+        target.release();
+        unsafe {
+            device.context.release();
+            device.device.release();
+        }
+    }
+
+    #[test]
+    fn static_world_projection_renders_the_same_scene_in_two_views() {
+        use nfs5_custom_tracks_core::static_projection::StaticProjection;
+
+        let device = Device::warp();
+        let target = Frame::new(&device);
+        let (page, _) = page(&device);
+        let pipeline = unsafe { Pipeline::new(device.device, device.context) }.unwrap();
+        let scissor = unsafe {
+            device
+                .device
+                .create_rasterizer_state(&d3d11::RasterizerDesc {
+                    fill_mode: 3, // D3D11_FILL_SOLID
+                    cull_mode: 3, // D3D11_CULL_BACK
+                    depth_clip_enable: 1,
+                    scissor_enable: 1,
+                    ..Default::default()
+                })
+        }
+        .unwrap();
+        let bytecode = shader::static_vertex().unwrap();
+        let layout = [
+            (
+                shader::SEMANTIC_POSITION,
+                d3d11::format::R32G32B32A32_FLOAT,
+                0,
+            ),
+            (shader::SEMANTIC_UV0, d3d11::format::R32G32_FLOAT, 16),
+            (shader::SEMANTIC_DIFFUSE, d3d11::format::B8G8R8A8_UNORM, 24),
+        ]
+        .map(|(name, format, at)| d3d11::InputElement {
+            semantic_name: name.as_ptr(),
+            format,
+            aligned_byte_offset: at,
+            ..Default::default()
+        });
+        let (shader, layout) = unsafe {
+            (
+                device.device.create_vertex_shader(&bytecode).unwrap(),
+                device
+                    .device
+                    .create_input_layout(&layout, &bytecode)
+                    .unwrap(),
+            )
+        };
+        let immutable = |data: &[u8], bind_flags| unsafe {
+            device
+                .device
+                .create_buffer(
+                    &d3d11::BufferDesc {
+                        byte_width: data.len().try_into().unwrap(),
+                        usage: d3d11::USAGE_IMMUTABLE,
+                        bind_flags,
+                        ..Default::default()
+                    },
+                    Some(&d3d11::SubresourceData {
+                        data: data.as_ptr(),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        };
+        let positions = [
+            [-3.5f32, -2.0, 6.0, 1.0],
+            [3.2, -2.0, 8.0, 1.0],
+            [-1.0, 3.8, 11.0, 1.0],
+        ];
+        let uv = [[0.10f32, 0.2], [0.9, 0.15], [0.25, 0.95]];
+        let tint = [0xff_ff_ff_ffu32, 0xff_ac_e4_92, 0xff_ae_80_ff];
+        let packed = (0..3)
+            .flat_map(|i| {
+                positions[i]
+                    .into_iter()
+                    .chain(uv[i])
+                    .flat_map(f32::to_le_bytes)
+                    .chain(tint[i].to_le_bytes())
+            })
+            .collect::<Vec<_>>();
+        let storage = immutable(&packed, d3d11::BIND_VERTEX_BUFFER);
+        let order = immutable(&[0, 0, 1, 0, 2, 0], d3d11::BIND_INDEX_BUFFER);
+        let settings = Settings {
+            target: Target::new(WIDTH, HEIGHT).unwrap(),
+            fog: None,
+        };
+        for mirror in [false, true] {
+            let camera = [
+                [if mirror { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [if mirror { 0.5 } else { 0.0 }, 0.0, 0.0, 1.0],
+            ];
+            let scale = if mirror {
+                [22.0, 20.0, 1.0001]
+            } else {
+                [32.0, 32.0, 1.0001]
+            };
+            let center = if mirror {
+                [33.1, 18.3, -1.0]
+            } else {
+                [31.7, 30.9, -0.15]
+            };
+            let view = StaticProjection::new(camera, scale, center, 0.0).unwrap();
+            let constants_data = view
+                .clip_rows(WIDTH, HEIGHT)
+                .unwrap()
+                .into_iter()
+                .flatten()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>();
+            let constants = immutable(&constants_data, d3d11::BIND_CONSTANT_BUFFER);
+            let scene = Scene(
+                (0..3)
+                    .map(|i| {
+                        let [x, y, z, rhw] = view.staged(positions[i]).unwrap();
+                        let mut out = vertex(x as f32, y as f32, z as f32, uv[i], tint[i], 255);
+                        put(&mut out, vertex::OFFSET_RHW, rhw as f32);
+                        out
+                    })
+                    .collect(),
+            );
+            let order = if mirror {
+                immutable(&[0, 0, 2, 0, 1, 0], d3d11::BIND_INDEX_BUFFER)
+            } else {
+                order
+            };
+            let baseline = if mirror {
+                Scene(vec![
+                    scene.0[0].clone(),
+                    scene.0[2].clone(),
+                    scene.0[1].clone(),
+                ])
+            } else {
+                scene
+            };
+            let key = Class::Cutout;
+            let bins = buckets(&[(1, key, &baseline)]);
+            target.begin(device.context);
+            unsafe {
+                pipeline
+                    .draw_all(
+                        &[Draw {
+                            page,
+                            bucket: &bins[0],
+                        }],
+                        &settings,
+                    )
+                    .unwrap()
+            };
+            let mut expected = target.read(device.context);
+            let mut masked = 0;
+            let rect = [24, 5, 37, 26];
+            if mirror {
+                for (i, color) in expected.iter_mut().enumerate() {
+                    let x = (i % WIDTH as usize) as i32;
+                    let y = (i / WIDTH as usize) as i32;
+                    if !(rect[0]..rect[2]).contains(&x) || !(rect[1]..rect[3]).contains(&y) {
+                        masked += usize::from(*color != reference::to_unorm(BACKGROUND));
+                        *color = reference::to_unorm(BACKGROUND);
+                    }
+                }
+                assert!(masked > 10, "mirror scissor must cut visible geometry");
+            }
+
+            target.begin(device.context);
+            pipeline.upload_constants(&settings, key);
+            unsafe {
+                if mirror {
+                    device.context.rs_set_scissor_rect(rect);
+                    device.context.rs_set_state(scissor);
+                }
+                // Bind a material independently of the vertex route. The
+                // indexed route must consume it without rebinding it.
+                device.context.ps_set_shader(pipeline.pixel_shader);
+                device.context.ps_set_constant_buffer(pipeline.constants);
+                device.context.ps_set_shader_resource(page);
+                device.context.ps_set_sampler(pipeline.sampler);
+                device.context.om_set_blend_state(pipeline.blend(key));
+                device
+                    .context
+                    .om_set_depth_stencil_state(pipeline.depth(key));
+                let saved = State::capture(device.context);
+                device.context.ia_set_input_layout(layout);
+                device.context.ia_set_vertex_buffer(storage, 28, 0);
+                device
+                    .context
+                    .ia_set_index_buffer(order, d3d11::format::R16_UINT, 0);
+                device.context.ia_set_topology(d3d11::TOPOLOGY_TRIANGLES);
+                device.context.vs_set_shader(shader);
+                device.context.vs_set_constant_buffer(constants);
+                device.context.draw_indexed(3, 0, 0);
+                saved.restore(device.context);
+                let rs = device.context.rs_get_state();
+                assert_eq!(rs, if mirror { scissor } else { Com::NULL });
+                rs.release();
+                let bound_page = device.context.ps_get_shader_resource();
+                assert_eq!(bound_page, page);
+                bound_page.release();
+                device.context.rs_set_state(Com::NULL);
+            }
+            let actual = target.read(device.context);
+            assert!(
+                actual
+                    .iter()
+                    .filter(|&&c| c != reference::to_unorm(BACKGROUND))
+                    .count()
+                    > 25
+            );
+            let different = actual
+                .iter()
+                .zip(expected)
+                .filter(|(a, b)| a.iter().zip(b).any(|(&a, &b)| a.abs_diff(b) > 1))
+                .count();
+            assert!(
+                different <= 2,
+                "mirror={mirror} differing pixels={different}"
+            );
+            unsafe {
+                constants.release();
+                if mirror {
+                    order.release();
+                }
+            }
+        }
+        unsafe {
+            order.release();
+            scissor.release();
+            storage.release();
+            layout.release();
+            shader.release();
+            pipeline.release();
+            page.release();
+        }
+        target.release();
+        unsafe {
+            device.context.release();
+            device.device.release();
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86")]
+    #[ignore = "requires a SHA-256-verified reference dx11z.dll in NFS5_REFERENCE_DX11"]
+    fn immutable_vertices_match_the_actual_stock_material_stage() {
+        use nfs5_custom_tracks_core::static_projection::StaticProjection;
+        let path = std::env::var("NFS5_REFERENCE_DX11").expect("checked reference driver");
+        assert!(super::super::append_shadow::reference_file(&path));
+        let (stock_vs, stock_ps) = shader::stock_reference(&std::fs::read(path).unwrap()).unwrap();
+        let device = Device::warp();
+        let target = Frame::new(&device);
+        let (texture, _) = page(&device);
+        let ctx = device.context;
+        let mk_layout = |bytecode: &[u8], world: bool| {
+            let rgba = if world {
+                d3d11::format::B8G8R8A8_UNORM
+            } else {
+                d3d11::format::R8G8B8A8_UNORM
+            };
+            let mut fields = vec![
+                (
+                    shader::SEMANTIC_POSITION,
+                    d3d11::format::R32G32B32A32_FLOAT,
+                    0,
+                    0,
+                ),
+                (
+                    shader::SEMANTIC_DIFFUSE,
+                    rgba,
+                    if world { 24 } else { 16 },
+                    0,
+                ),
+                (
+                    shader::SEMANTIC_UV0,
+                    d3d11::format::R32G32_FLOAT,
+                    if world { 16 } else { 24 },
+                    0,
+                ),
+            ];
+            if !world {
+                fields.extend([
+                    (shader::SEMANTIC_SPECULAR, rgba, 20, 1),
+                    (shader::SEMANTIC_UV0, d3d11::format::R32G32_FLOAT, 32, 1),
+                ]);
+            }
+            let fields: Vec<_> = fields
+                .into_iter()
+                .map(|(name, format, offset, index)| d3d11::InputElement {
+                    semantic_name: name.as_ptr(),
+                    format,
+                    aligned_byte_offset: offset,
+                    semantic_index: index,
+                    ..Default::default()
+                })
+                .collect();
+            unsafe {
+                device
+                    .device
+                    .create_input_layout(&fields, bytecode)
+                    .unwrap()
+            }
+        };
+        let constant = |data: &[u8], bind_flags| unsafe {
+            device
+                .device
+                .create_buffer(
+                    &d3d11::BufferDesc {
+                        byte_width: data.len().try_into().unwrap(),
+                        usage: d3d11::USAGE_IMMUTABLE,
+                        bind_flags,
+                        ..Default::default()
+                    },
+                    Some(&d3d11::SubresourceData {
+                        data: data.as_ptr(),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        };
+        let mut constants = [0u32; 40];
+        for (i, f) in [
+            WIDTH as f32,
+            HEIGHT as f32,
+            1.0 / WIDTH as f32,
+            1.0 / HEIGHT as f32,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            constants[i] = f.to_bits();
+        }
+        // Texture modulation + alpha cutout, no fog or secondary-color use.
+        constants[4..8].copy_from_slice(&[4, 0, 2, 0]);
+        constants[12..16].copy_from_slice(&[4, 0, 2, 0]);
+        constants[34] = 7; // >= alpha reference
+        constants[35] = 1; // texture 0
+        constants[36] = 0.5f32.to_bits();
+        let ps_cb = constant(
+            &constants
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+            d3d11::BIND_CONSTANT_BUFFER,
+        );
+        let pipeline = unsafe { Pipeline::new(device.device, ctx).unwrap() };
+        let stock_layout = mk_layout(&stock_vs, false);
+        let (native_vs, ps) = unsafe {
+            (
+                device.device.create_vertex_shader(&stock_vs).unwrap(),
+                device.device.create_pixel_shader(&stock_ps).unwrap(),
+            )
+        };
+        let positions = [
+            [-3.5f32, -2.0, 6.0, 1.0],
+            [3.2, -2.0, 8.0, 1.0],
+            [-1.0, 3.8, 11.0, 1.0],
+        ];
+        let uv = [[0.10f32, 0.2], [0.9, 0.15], [0.25, 0.95]];
+        let tint = [0xff_ff_ff_ffu32, 0xff_ac_e4_92, 0xff_ae_80_ff];
+        for mirror in [false, true] {
+            let camera = [
+                [if mirror { -1.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [if mirror { 0.5 } else { 0.0 }, 0.0, 0.0, 1.0],
+            ];
+            let projection = StaticProjection::new(
+                camera,
+                if mirror {
+                    [22.0, 20.0, 1.0001]
+                } else {
+                    [32.0, 32.0, 1.0001]
+                },
+                if mirror {
+                    [33.1, 18.3, -1.0]
+                } else {
+                    [31.7, 30.9, -0.15]
+                },
+                0.0,
+            )
+            .unwrap();
+            let order = if mirror {
+                [0, 0, 2, 0, 1, 0]
+            } else {
+                [0, 0, 1, 0, 2, 0]
+            };
+            let ib = constant(&order, d3d11::BIND_INDEX_BUFFER);
+            let stock: Vec<_> = (0..3)
+                .flat_map(|i| {
+                    let position = projection.staged(positions[i]).unwrap().map(|f| f as f32);
+                    position
+                        .map(f32::to_bits)
+                        .into_iter()
+                        .chain([tint[i], 0])
+                        .chain(uv[i].map(f32::to_bits))
+                        .chain([0, 0])
+                        .flat_map(u32::to_le_bytes)
+                })
+                .collect();
+            let native_buffer = constant(&stock, d3d11::BIND_VERTEX_BUFFER);
+            let world = super::super::stock_preview::fixture_candidate(
+                projection,
+                (0..3)
+                    .map(|i| nfs5_custom_tracks_core::static_world::StaticVertex {
+                        position: positions[i].map(f32::to_bits),
+                        uv: uv[i].map(f32::to_bits),
+                        diffuse: tint[i],
+                    })
+                    .collect(),
+                if mirror { vec![0, 2, 1] } else { vec![0, 1, 2] },
+            );
+            let draw = |use_world| {
+                target.begin(ctx);
+                unsafe {
+                    ctx.ps_set_shader(ps);
+                    ctx.ps_set_constant_buffer(ps_cb);
+                    ctx.ps_set_shader_resource(texture);
+                    ctx.ps_set_sampler(pipeline.sampler);
+                    ctx.om_set_blend_state(pipeline.opaque);
+                    ctx.om_set_depth_stencil_state(pipeline.depth_write);
+                    ctx.ia_set_index_buffer(ib, d3d11::format::R16_UINT, 0);
+                    ctx.ia_set_topology(d3d11::TOPOLOGY_TRIANGLES);
+                    ctx.ia_set_input_layout(stock_layout);
+                    ctx.ia_set_vertex_buffer(native_buffer, 40, 0);
+                    ctx.vs_set_shader(native_vs);
+                    ctx.vs_set_constant_buffer(ps_cb);
+                    if use_world {
+                        let targets = [target.colour_view.0 as usize, target.depth_view.0 as usize];
+                        assert!(
+                            super::super::stock_preview::draw_bridge(ctx, &world, [0; 2]).is_none()
+                        );
+                        super::super::stock_preview::draw_bridge(ctx, &world, targets).unwrap();
+                        let shader = ctx.vs_get_shader();
+                        assert_eq!(shader, native_vs);
+                        shader.release();
+                        let (ib_after, format, _) = ctx.ia_get_index_buffer();
+                        assert_eq!(ib_after, ib);
+                        assert_eq!(format, d3d11::format::R16_UINT);
+                        ib_after.release();
+                    } else {
+                        ctx.draw_indexed(3, 0, 0);
+                    }
+                }
+                target.read(ctx)
+            };
+            let a = draw(false);
+            let b = draw(true);
+            let cache = super::super::stock_preview::cached_resources().unwrap();
+            assert_eq!(draw(true), b);
+            assert_eq!(super::super::stock_preview::cached_resources(), Some(cache));
+            let layered = |merged| {
+                target.begin(ctx);
+                unsafe {
+                    ctx.om_set_blend_state(pipeline.blend);
+                    ctx.om_set_depth_stencil_state(pipeline.depth_read);
+                    super::super::stock_preview::draw_cached_order_test(ctx, &world, merged)
+                        .unwrap();
+                }
+                target.read(ctx)
+            };
+            let separate = layered(false);
+            assert_ne!(separate, b, "the second layer must affect the scene");
+            assert_eq!(layered(true), separate, "batch changes native draw order");
+            assert!(
+                a.iter()
+                    .filter(|&&c| c != reference::to_unorm(BACKGROUND))
+                    .count()
+                    > 25
+            );
+            let differing = a
+                .iter()
+                .zip(b)
+                .filter(|(p, q)| p.iter().zip(q).any(|(&x, &y)| x.abs_diff(y) > 1))
+                .count();
+            assert!(
+                differing <= 2,
+                "mirror={mirror} differing pixels={differing}"
+            );
+            unsafe {
+                for obj in [ib, native_buffer] {
+                    obj.release();
+                }
+            }
+        }
+        super::super::stock_preview::reset_gpu();
+        target.release();
+        unsafe {
+            for obj in [stock_layout, native_vs, ps, ps_cb, texture] {
+                obj.release();
+            }
+            pipeline.release();
+            ctx.release();
+            device.device.release();
+        }
+    }
+
+    #[test]
+    fn immutable_vertex_shader_can_feed_a_stock_signature_consumer() {
+        let device = Device::warp();
+        let target = Frame::new(&device);
+        let (vs_code, ps_code) = shader::stock_bridge().unwrap();
+        let layout = [
+            (
+                shader::SEMANTIC_POSITION,
+                d3d11::format::R32G32B32A32_FLOAT,
+                0,
+            ),
+            (shader::SEMANTIC_UV0, d3d11::format::R32G32_FLOAT, 16),
+            (shader::SEMANTIC_DIFFUSE, d3d11::format::B8G8R8A8_UNORM, 24),
+        ]
+        .map(|(name, format, offset)| d3d11::InputElement {
+            semantic_name: name.as_ptr(),
+            format,
+            aligned_byte_offset: offset,
+            ..Default::default()
+        });
+        let immutable = |data: &[u8], bind_flags| unsafe {
+            device
+                .device
+                .create_buffer(
+                    &d3d11::BufferDesc {
+                        byte_width: data.len().try_into().unwrap(),
+                        usage: d3d11::USAGE_IMMUTABLE,
+                        bind_flags,
+                        ..Default::default()
+                    },
+                    Some(&d3d11::SubresourceData {
+                        data: data.as_ptr(),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        };
+        let packed = [[-4.0f32, 4.0], [4.0, 4.0], [-4.0, -4.0]]
+            .into_iter()
+            .flat_map(|[x, y]| {
+                [x, y, 8.0, 1.0, 0.25, 0.75]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .chain(0xff_33_55_77u32.to_le_bytes())
+            })
+            .collect::<Vec<_>>();
+        let vb = immutable(&packed, d3d11::BIND_VERTEX_BUFFER);
+        let ib = immutable(&[0, 0, 1, 0, 2, 0], d3d11::BIND_INDEX_BUFFER);
+        let rows = [
+            [1.0f32, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.75, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+        let cb = immutable(&rows, d3d11::BIND_CONSTANT_BUFFER);
+        let ctx = device.context;
+        target.begin(ctx);
+        unsafe {
+            let layout = device
+                .device
+                .create_input_layout(&layout, &vs_code)
+                .unwrap();
+            let vs = device.device.create_vertex_shader(&vs_code).unwrap();
+            let ps = device.device.create_pixel_shader(&ps_code).unwrap();
+            ctx.ia_set_input_layout(layout);
+            ctx.ia_set_vertex_buffer(vb, 28, 0);
+            ctx.ia_set_index_buffer(ib, d3d11::format::R16_UINT, 0);
+            ctx.ia_set_topology(d3d11::TOPOLOGY_TRIANGLES);
+            ctx.vs_set_shader(vs);
+            ctx.vs_set_constant_buffer(cb);
+            ctx.ps_set_shader(ps);
+            ctx.draw_indexed(3, 0, 0);
+            let pixels = target.read(ctx);
+            // BGRA readback: post-divide Z, UV.x, logical red, eye depth.
+            let pixel = pixels[23 * WIDTH as usize + 23];
+            assert!(
+                pixel
+                    .into_iter()
+                    .zip([191, 64, 51, 128])
+                    .all(|(value, expected)| value.abs_diff(expected) <= 1),
+                "{pixel:?}"
+            );
+            for resource in [layout, vs, ps, vb, ib, cb] {
+                resource.release();
+            }
+        }
+        target.release();
+        unsafe {
+            ctx.release();
+            device.device.release();
+        }
+    }
+
+    #[test]
+    fn differing_reciprocal_depth_matches_perspective_in_both_views() {
+        let device = Device::warp();
+        let target = Frame::new(&device);
+        let (view, page_pixels) = page(&device);
+        let pipeline = unsafe { Pipeline::new(device.device, device.context) }.unwrap();
+        let settings = Settings {
+            target: Target::new(WIDTH, HEIGHT).unwrap(),
+            fog: Some(FOG),
+        };
+
+        for mirror in [false, true] {
+            let (mut front, back) = two_triangles();
+            // The first pass is an independent camera, not a rescaled viewport.
+            for (i, row) in front.0.iter_mut().enumerate() {
+                put(row, vertex::OFFSET_RHW, [0.25, 1.0, 3.0][i]);
+                if mirror {
+                    let x = f32::from_le_bytes(row[..4].try_into().unwrap());
+                    put(row, vertex::OFFSET_X, WIDTH as f32 - 1.0 - x);
+                }
+            }
+            // The test reflects X explicitly, so restore the submitted
+            // winding for the same front-face rasterizer as the CPU oracle.
+            if mirror {
+                front.0.swap(1, 2);
+            }
+            let submissions = buckets(&[(1, Class::Cutout, &back), (2, Class::Blended, &front)]);
+            target.begin(device.context);
+            let draws = submissions
+                .iter()
+                .map(|bucket| Draw { page: view, bucket })
+                .collect::<Vec<_>>();
+            unsafe { pipeline.draw_all(&draws, &settings).unwrap() };
+            let pixels = target.read(device.context);
+
+            let expected = reference::render(
+                WIDTH,
+                HEIGHT,
+                BACKGROUND,
+                &[
+                    (back.triangle(), Class::Cutout),
+                    (front.triangle(), Class::Blended),
+                ],
+                &settings,
+                &page_pixels,
+            );
+            let mut flat = front;
+            for row in &mut flat.0 {
+                put(row, vertex::OFFSET_RHW, 1.0);
+            }
+            let affine = reference::render(
+                WIDTH,
+                HEIGHT,
+                BACKGROUND,
+                &[
+                    (back.triangle(), Class::Cutout),
+                    (flat.triangle(), Class::Blended),
+                ],
+                &settings,
+                &page_pixels,
+            );
+            let different =
+                |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(&a, &b)| a.abs_diff(b) > 1);
+            let mismatch = pixels
+                .iter()
+                .zip(&expected)
+                .filter(|(a, b)| different(a, b))
+                .count();
+            let affine_mismatch = pixels
+                .iter()
+                .zip(&affine)
+                .filter(|(a, b)| different(a, b))
+                .count();
+            assert!(mismatch <= 5, "mirror={mirror} mismatches={mismatch}");
+            assert!(
+                affine_mismatch > 60,
+                "test must distinguish affine interpolation"
+            );
+        }
+        unsafe {
+            pipeline.release();
+            view.release();
+        }
+        target.release();
+        unsafe {
+            device.context.release();
+            device.device.release();
+        }
+    }
+
+    #[test]
+    fn indexed_group_matches_expanded_pixels_in_two_views() {
+        use nfs5_custom_tracks_core::track_primitives::{Corner, IndexedGroup};
+
+        let device = Device::warp();
+        let target = Frame::new(&device);
+        let (view, _) = page(&device);
+        let pipeline = unsafe { Pipeline::new(device.device, device.context) }.expect("pipeline");
+        let (first, second) = two_triangles();
+        let settings = Settings {
+            target: Target::new(WIDTH, HEIGHT).unwrap(),
+            fog: Some(FOG),
+        };
+        let group = IndexedGroup {
+            corners: (0..5)
+                .map(|i| Corner {
+                    position: i * 16,
+                    uv: i * 8,
+                    diffuse: 0,
+                })
+                .collect(),
+            // The first two triangles use opposite windings. Another
+            // triangle shares positions but has a real UV/color seam.
+            indices: vec![0, 1, 2, 0, 2, 1, 3, 4, 2],
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+
+        for mirror in [false, true] {
+            let mut rows = first.0.clone();
+            rows.push(first.0[0].clone());
+            rows.push(first.0[1].clone());
+            put(&mut rows[3], vertex::OFFSET_U0, 0.8);
+            rows[4][vertex::OFFSET_DIFFUSE as usize] = 0x11;
+            if mirror {
+                for v in &mut rows {
+                    let x = f32::from_le_bytes(v[..4].try_into().unwrap());
+                    put(v, vertex::OFFSET_X, WIDTH as f32 - 1.0 - x);
+                }
+            }
+
+            // Independent, fully expanded baseline with explicit index order.
+            let order = [0, 1, 2, 0, 2, 1, 3, 4, 2];
+            let flat = Batch {
+                vertices: order
+                    .iter()
+                    .flat_map(|&i| rows[i][..32].iter().copied())
+                    .collect(),
+                stride: 32,
+                indices: (0..9).collect(),
+            };
+            let compact = crate::render::indexed_draw::project_group(&group, |c| {
+                rows.get(c.position / 16)?.get(..32)?.try_into().ok()
+            })
+            .unwrap();
+            assert!(compact.vertices.len() < flat.vertices.len());
+            let clip = if mirror {
+                [28, 4, 60, 44]
+            } else {
+                [0, 0, 60, 60]
+            };
+            for class in [Class::Cutout, Class::Blended] {
+                let render = |batch: &Batch| {
+                    let mut batcher = Batcher::new(96, 96);
+                    let foreground = Key {
+                        page: 1,
+                        class: Class::Cutout,
+                        clip,
+                    };
+                    let geometry = Key {
+                        page: 2,
+                        class,
+                        clip,
+                    };
+                    let mut buckets = batcher.push(foreground, &second.batch()).ready;
+                    buckets.extend(batcher.push(geometry, batch).ready);
+                    buckets.extend(batcher.flush());
+                    target.begin(device.context);
+                    let draws: Vec<_> = buckets
+                        .iter()
+                        .map(|bucket| Draw { page: view, bucket })
+                        .collect();
+                    unsafe { pipeline.draw_all(&draws, &settings).unwrap() };
+                    target.read(device.context)
+                };
+                let expected = render(&flat);
+                assert!(
+                    expected
+                        .iter()
+                        .filter(|&&p| p != reference::to_unorm(BACKGROUND))
+                        .count()
+                        > 100
+                );
+                assert_eq!(
+                    render(&compact),
+                    expected,
+                    "mirror={mirror} class={class:?}"
+                );
+            }
+        }
 
         unsafe {
             pipeline.release();

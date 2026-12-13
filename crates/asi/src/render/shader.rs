@@ -79,7 +79,11 @@ PixelIn MainVS( VertexIn input )
     ndc.x = ( input.m_Position.x + 0.5 ) * g_Target.z * 2.0 - 1.0;
     ndc.y = 1.0 - ( input.m_Position.y + 0.5 ) * g_Target.w * 2.0;
 
-    output.m_Position = float4( ndc, saturate( input.m_Position.z ), 1.0 );
+    // Preserve perspective interpolation for UV, colour and fog. Scaling
+    // all clip coordinates leaves the screen position and depth unchanged.
+    float rhw = input.m_Position.w;
+    float w = (rhw > 0.0 && rhw < 1e30) ? 1.0 / rhw : 1.0;
+    output.m_Position = float4( ndc * w, saturate( input.m_Position.z ) * w, w );
     // The vertex stream is B8G8R8A8_UNORM, so the colour needs no swizzle here.
     output.m_Diffuse = input.m_Diffuse;
     output.m_Uv0 = input.m_Uv0;
@@ -267,6 +271,74 @@ mod runtime {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn static_vertex() -> std::result::Result<Vec<u8>, String> {
+        compile(
+            super::STATIC_VERTEX_SOURCE,
+            super::VERTEX_ENTRY,
+            super::VERTEX_TARGET,
+            super::COMPILE_FLAGS,
+        )
+    }
+
+    #[cfg(target_arch = "x86")]
+    pub(crate) fn stock_vertex() -> Result<Vec<u8>, String> {
+        compile(
+            super::STATIC_VERTEX_SOURCE,
+            b"MainStockVS\x00",
+            super::VERTEX_TARGET,
+            super::COMPILE_FLAGS,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stock_bridge() -> std::result::Result<(Vec<u8>, Vec<u8>), String> {
+        let vs = compile(
+            super::STATIC_VERTEX_SOURCE,
+            b"MainStockVS\x00",
+            super::VERTEX_TARGET,
+            super::COMPILE_FLAGS,
+        )?;
+        let ps = compile(
+            super::STATIC_VERTEX_SOURCE,
+            b"ProbeStockPS\x00",
+            super::PIXEL_TARGET,
+            super::COMPILE_FLAGS,
+        )?;
+        Ok((vs, ps))
+    }
+
+    #[cfg(all(test, target_arch = "x86"))]
+    pub(crate) fn stock_reference(file: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+        // Use the fixture's shader as a black-box oracle. The source stays
+        // in the local reference binary and is not part of this project.
+        const START: &[u8] = b"cbuffer DrawConstants : register( b0 )";
+        let start = file
+            .windows(START.len())
+            .position(|v| v == START)
+            .ok_or("missing stock scene shader")?;
+        let source = &file[start..];
+        let end = source
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or("unterminated shader")?;
+        let source = std::str::from_utf8(&source[..end]).map_err(|e| e.to_string())?;
+        Ok((
+            compile(
+                source,
+                super::VERTEX_ENTRY,
+                super::VERTEX_TARGET,
+                super::COMPILE_FLAGS,
+            )?,
+            compile(
+                source,
+                super::PIXEL_ENTRY,
+                super::PIXEL_TARGET,
+                super::COMPILE_FLAGS,
+            )?,
+        ))
+    }
+
     /// Compiles the pixel shader.
     pub fn pixel() -> std::result::Result<Vec<u8>, String> {
         compile(
@@ -277,6 +349,66 @@ mod runtime {
         )
     }
 }
+
+#[cfg(all(test, windows, target_arch = "x86"))]
+pub(crate) use runtime::stock_reference;
+#[cfg(all(windows, target_arch = "x86"))]
+pub(crate) use runtime::stock_vertex;
+#[cfg(all(test, windows))]
+pub(crate) use runtime::{static_vertex, stock_bridge};
+
+#[cfg(any(test, all(windows, target_arch = "x86")))]
+const STATIC_VERTEX_SOURCE: &str = r"
+cbuffer ViewTransform : register(b0) { float4 world_to_clip[4]; };
+struct Input {
+    float4 position : POSITION;
+    float4 diffuse : COLOR0;
+    float2 uv : TEXCOORD0;
+};
+struct Output {
+    float4 position : SV_Position;
+    float4 diffuse : COLOR0;
+    float2 uv : TEXCOORD0;
+    float fog : TEXCOORD1;
+};
+Output MainVS(Input v) {
+    Output o;
+    o.position = float4(
+        dot(world_to_clip[0], v.position), dot(world_to_clip[1], v.position),
+        dot(world_to_clip[2], v.position), dot(world_to_clip[3], v.position));
+    o.diffuse = v.diffuse;
+    o.uv = v.uv;
+    o.fog = 1.0;
+    return o;
+}
+
+// ABI of the observed stock DX11 material stage. This independent bridge
+// is only for the zero-specular, single-UV, positive-W test subset.
+struct StockVaryings {
+    float4 position : SV_Position;
+    float4 diffuse : COLOR0;
+    float4 secondary : COLOR1;
+    float4 uvs : TEXCOORD0;
+    float z : TEXCOORD1;
+    float eye_z : TEXCOORD2;
+};
+StockVaryings MainStockVS(Input v) {
+    Output projected = MainVS(v);
+    StockVaryings o;
+    o.position = projected.position;
+    o.diffuse = v.diffuse;
+    o.secondary = 0;
+    o.uvs = float4(v.uv, 0, 0);
+    o.z = o.position.z / o.position.w;
+    o.eye_z = o.position.w;
+    return o;
+}
+// Synthetic ABI consumer, not a reimplementation of the game's material.
+float4 ProbeStockPS(StockVaryings i) : SV_Target {
+    return float4(i.diffuse.r, i.uvs.x + i.uvs.w, i.z,
+                  0.0625 * i.eye_z + i.secondary.a);
+}
+";
 
 #[cfg(windows)]
 pub use runtime::{pixel, vertex};

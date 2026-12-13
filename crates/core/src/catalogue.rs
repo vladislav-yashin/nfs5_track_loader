@@ -4,6 +4,7 @@
 //! installation catalogue and in the per-profile copy. The loader builds the same
 //! records for its packages so the front end can list and resolve them.
 
+use crate::manifest::TrackType;
 use crate::stock::{RECORD_STRIDE, StockCatalogue};
 
 /// Front-end string id offset used for the circuit selector.
@@ -18,6 +19,7 @@ const SLOT_CAR: usize = 52;
 const SLOT_TIME: usize = 0x48;
 const SLOT_EMPTY_TIME: u32 = 359_999;
 const CATEGORY_FLAGS: usize = 0x6C;
+const CIRCUIT_FLAG: std::ops::Range<usize> = 0x6E..0x70;
 
 /// Builds one catalogue record.
 ///
@@ -26,6 +28,18 @@ const CATEGORY_FLAGS: usize = 0x6C;
 /// so the record is not treated as a special event circuit.
 #[must_use]
 pub fn encode_record(number: u16, title: u16, stem: &str, name: &str) -> Vec<u8> {
+    encode_record_with_type(number, title, stem, name, TrackType::Sprint)
+}
+
+/// Builds a catalogue record with the package's declared track type.
+#[must_use]
+pub fn encode_record_with_type(
+    number: u16,
+    title: u16,
+    stem: &str,
+    name: &str,
+    track_type: TrackType,
+) -> Vec<u8> {
     let mut record = vec![0_u8; RECORD_STRIDE];
     record[0..4].copy_from_slice(&u32::from(number).to_le_bytes());
     record[4..8].copy_from_slice(&u32::from(title).to_le_bytes());
@@ -41,6 +55,8 @@ pub fn encode_record(number: u16, title: u16, stem: &str, name: &str) -> Vec<u8>
     }
 
     record[CATEGORY_FLAGS..CATEGORY_FLAGS + 2].copy_from_slice(&0_u16.to_le_bytes());
+    let circuit = u16::from(track_type == TrackType::Circuit);
+    record[CIRCUIT_FLAG].copy_from_slice(&circuit.to_le_bytes());
 
     for slot in 0..SLOT_COUNT {
         let base = SLOT_FIRST + slot * SLOT_STRIDE;
@@ -51,6 +67,37 @@ pub fn encode_record(number: u16, title: u16, stem: &str, name: &str) -> Vec<u8>
     }
 
     record
+}
+
+/// Updates the type word in loaded records belonging to the installed packages.
+/// Earlier registrations can use another title or numeric ID for the same stem.
+pub fn refresh_catalogue_track_types(catalogue: &mut [u8], packages: &[Vec<u8>]) -> usize {
+    let mut updated = 0;
+    for row in catalogue.as_chunks_mut::<RECORD_STRIDE>().0 {
+        let stem = resource_stem(row);
+        if stem.is_empty() {
+            continue;
+        }
+        let Some(package) = packages.iter().find(|record| {
+            record.len() == RECORD_STRIDE && resource_stem(record).eq_ignore_ascii_case(stem)
+        }) else {
+            continue;
+        };
+        if row[CIRCUIT_FLAG] != package[CIRCUIT_FLAG] {
+            row[CIRCUIT_FLAG].copy_from_slice(&package[CIRCUIT_FLAG]);
+            updated += 1;
+        }
+    }
+    updated
+}
+
+fn resource_stem(record: &[u8]) -> &[u8] {
+    let field = &record[0x08..0x08 + STEM_RANGE];
+    let end = field
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(field.len());
+    &field[..end]
 }
 
 /// Lowest numeric id not used by the installation.
@@ -156,6 +203,7 @@ mod tests {
         assert_eq!(&record[0x44..0x4E], b"Demo Track");
         assert_eq!(&record[0x58..0x62], b"Demo Track");
         assert_eq!(&record[0x6C..0x6E], &[0, 0]);
+        assert_eq!(&record[CIRCUIT_FLAG], &[0, 0]);
         assert_eq!(&record[SLOT_FIRST..SLOT_FIRST + 3], b"n/a");
         assert_eq!(
             u32::from_le_bytes(
@@ -165,6 +213,29 @@ mod tests {
             ),
             SLOT_EMPTY_TIME
         );
+    }
+
+    #[test]
+    fn refreshes_case_insensitive_saved_stems_and_preserves_every_other_byte() {
+        let mut old = encode_record(3, 5, "demo_track", "Demo Track");
+        old[SLOT_FIRST + SLOT_TIME..SLOT_FIRST + SLOT_TIME + 4]
+            .copy_from_slice(&7654_u32.to_le_bytes());
+        let duplicate = encode_record(4, 6, "Demo_Track", "Older Title");
+        let unrelated = encode_record(3, 8, "other_track", "Other Track");
+        let mut catalogue = [old.clone(), duplicate.clone(), unrelated.clone()].concat();
+        let circuit = encode_record_with_type(7, 9, "demo_track", "New Title", TrackType::Circuit);
+        assert_eq!(&circuit[CIRCUIT_FLAG], &[1, 0]);
+        assert_eq!(refresh_catalogue_track_types(&mut catalogue, &[circuit]), 2);
+
+        let mut first = old.clone();
+        first[CIRCUIT_FLAG].copy_from_slice(&[1, 0]);
+        let mut second = duplicate.clone();
+        second[CIRCUIT_FLAG].copy_from_slice(&[1, 0]);
+        assert_eq!(catalogue, [first, second, unrelated.clone()].concat());
+
+        let sprint = encode_record_with_type(7, 9, "demo_track", "New Title", TrackType::Sprint);
+        assert_eq!(refresh_catalogue_track_types(&mut catalogue, &[sprint]), 2);
+        assert_eq!(catalogue, [old, duplicate, unrelated].concat());
     }
 
     #[test]
