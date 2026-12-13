@@ -4,7 +4,10 @@ Detailed custom circuits can lose substantial frame rate through the original re
 
 ## What Changes
 
-Provide accelerated custom-track rendering on Enhanced DX11 with the original driver installed.
+Provide accelerated custom-track rendering through the loader's single ASI on
+Enhanced DX11 with the original driver installed. Honor the selected package's
+acceleration preference, use its existing FSH for HD textures and verify each
+camera separately before taking over a draw. Keep native rendering available.
 
 ## Capabilities
 

@@ -20,18 +20,20 @@ The loader serves compatible HD textures only while the renderer is armed.
 Keep the earlier dispatch experiments off the integrated path. An unsupported
 driver, package or camera continues through native rendering.
 
-The two-ASI sessions are baseline evidence. Repeat visual and timing checks
-with the combined binary. The earlier experiments below document the
-investigation and do not define additional release milestones.
+The [archived prototype](../archive/2026-12-13-prototype-external-track-backend/design.md)
+records how the camera guards, mapping checks and texture conversion were
+developed. Its two-ASI sessions are historical evidence. The integrated ASI
+has its own live acceptance results in `tasks.md`.
 
 ### The acceptance procedure is a fixed run matrix on one reference setup
 
 The repeatable procedure lives in `docs/rendering-acceptance.md`, beside the package contract. It is
 authoring-independent: it fixes a reference package (Brands Hatch Indy, pinned by manifest version and
 file hashes), one machine, one driver, the game and loader settings, the car and the route, and then
-measures a fixed matrix of four sessions - `baseline` (DX11, original `dx11z.dll`, no acceleration
-data), `accelerated` (DX11, original driver, acceleration data), `fallback` (alternate renderer) and
-`serve` (trace level, to confirm resource serving).
+measures four sessions. Use the same natively loadable package and original DX11 driver
+with `AccelerateRendering = 0` for `baseline` and `1` for `accelerated`. Run `fallback` on
+an alternate renderer and `serve` with resource tracing. Also check package opt-out
+on DX11 and test HD-only textures separately.
 
 Frame timing is captured externally per frame over a two-lap window and reduced to mean FPS, the 99th
 percentile frame time and 1% low FPS; both laps must fall inside a 2% comparability guard. The gate
@@ -43,7 +45,12 @@ geometry leakage. Measurements are machine-specific, so run artifacts stay under
 `.local/references/accelerate-rendering/` and only the headline result is recorded under the change's
 acceptance task.
 
-### The engine's dispatch table is the interception point, not the driver
+## Historical experiments before integration
+
+The following sections describe earlier experiments and measurements.
+Their hook plans and intermediate results do not define the current build.
+
+### Engine dispatch table experiment
 
 The engine never owns a graphics device: `THRASH_opendll` (`0x00574FA0`) loads a renderer plug-in by
 name, resolves one `_THRASH_*@n` export per name with `GetProcAddress` and stores each result in the

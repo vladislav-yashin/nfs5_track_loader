@@ -21,8 +21,15 @@ was unchanged.
   to Small Race Track, a stock selection and back. The main and mirror
   readbacks matched on return. At 1x it also verified package opt-out.
 - An Enhanced staging launch with a copied profile loaded the original DX11
-  driver, armed the integrated renderer and registered both tracks. Full race
-  visuals, camera transitions and matched two-lap performance remain open.
+  driver, armed the integrated renderer and registered both tracks.
+- The player confirmed a successful live run on Brands Hatch Indy with
+  `2acfd63`. The loader registered three packages. The last logged counters
+  showed 18,460 main frames and 8,415 GPU mirror passes from 8,415 submissions.
+  Detailed visual checks, camera transitions and matched two-lap timing remain open.
+- In a separate x86 file-layer check, all 13 resource roles returned the
+  expected test data. After removal and restart the scan listed only the 15
+  stock test entries. A missing file returned an invalid handle at both log
+  levels, but trace logging changed the observed Windows error from 2 to 183.
 
 
 ## nfs5_custom_tracks.asi — orchestration batch `track-batch`

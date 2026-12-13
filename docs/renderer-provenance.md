@@ -2,7 +2,7 @@
 
 The native sources in `crates/asi/native` were adapted on 2026-12-13 from
 the owner's local two-ASI prototype documented in
-[`prototype-external-track-backend`](../openspec/changes/prototype-external-track-backend/design.md).
+[`prototype-external-track-backend`](../openspec/changes/archive/2026-12-13-prototype-external-track-backend/design.md).
 The prototype reused the earlier Open Unleashed rendering experiment.
 The owner approved integrating this code into the loader.
 
