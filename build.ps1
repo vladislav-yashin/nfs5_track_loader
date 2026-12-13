@@ -68,6 +68,14 @@ try {
     New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
     Copy-Item (Join-Path $root 'examples\CustomTracks') $sandbox -Recurse
 
+    $alphaTest = Join-Path $root 'target\layered-alpha-test.exe'
+    & i686-w64-mingw32-g++.exe -std=c++20 -O2 -static -mstackrealign -msse2 -mfpmath=sse -DNOMINMAX `
+        -municode -Icrates/asi/native crates/asi/tests/layered-alpha.cpp crates/asi/native/d3d11-package.cpp `
+        crates/asi/native/frame-diagnostics.cpp -o $alphaTest -ld3d11 -ldxgi -ld3dcompiler -luser32
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the layered transparency test.' }
+    & $alphaTest (Join-Path $sandbox 'layers.fsh')
+    if ($LASTEXITCODE -ne 0) { throw 'D3D11 WARP layered transparency test failed.' }
+
     $smoke = & (Join-Path $release 'nfs5-asi-smoke.exe') $asi $sandbox
     if ($LASTEXITCODE -ne 0) { throw 'The passive ASI smoke test failed.' }
 

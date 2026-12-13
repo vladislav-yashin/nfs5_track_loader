@@ -11,6 +11,24 @@ Only report numerical FPS when measured.
 Check visual correctness in both views, the original driver and stock files, package
 resource routing and native fallback separately. Record the scope of each check.
 
+### Layered scenery
+
+Use a circuit with non-solid FullAmbient textures, for example a fine fence
+in front of billboard trees. Approach and pass the fence, check from both
+sides and in the mirror, and compare the foliage and trunks as mip levels
+change. Check solid occlusion, holes, the mirror border, and cars in front
+and behind independently. Look for these once-per-scene submission notes:
+
+- `Layered alpha: main WBOIT submitted.`
+- `Layered alpha: mirror WBOIT submitted.`
+
+The notes mean GPU commands were submitted, not that the image was accepted.
+The layered path uses feature level 10.1 or later and up to 320 MiB of
+additional logical render surfaces (9 bytes per sample, shared between
+views). Unsupported surfaces must not cause a partial draw. An Opaque-only
+circuit must not emit the notes or allocate the surfaces, including after a
+track switch. Compare it to the same circuit on the previous build.
+
 ## Optional diagnostic benchmark
 
 The remaining sections describe a repeatable comparison for investigating regressions.

@@ -1,5 +1,6 @@
 #include "d3d11-package.h"
 #include "frame-diagnostics.h"
+#include "layered-alpha.h"
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <bit>
@@ -49,12 +50,26 @@ struct Texture {
 struct Mesh {
     ComPtr<ID3D11Buffer> vertices, indices;
     Texture texture;
-    bool cutout{};
+    bool cutout{}, reciprocal{};
     std::vector<std::uint16_t> order;
     std::vector<AtlasRange> ranges;
     std::vector<unsigned> selected;
     unsigned first{}, count{};
 };
+// Only proof within each independently selectable descriptor permits
+// suppressing one of the opposite windings. Packed indices include UV.
+bool ReciprocalPairs(const AtlasMaterial& group) {
+    for (const auto& range : group.ranges) {
+        if (range.count%6 || range.first>group.indices.size() ||
+            range.count>group.indices.size()-range.first) return false;
+        for (unsigned i=range.first;i<range.first+range.count;i+=6) {
+            const auto* p=group.indices.data()+i;
+            if (p[0]!=p[3] || p[1]!=p[5] || p[2]!=p[4]) return false;
+        }
+    }
+    return !group.ranges.empty();
+}
+
 template<class T> T Load(const unsigned char* bytes) {
     T value;
     std::memcpy(&value,bytes,sizeof value);
@@ -207,6 +222,8 @@ struct D3DScene {
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11BlendState> blend;
+    layered::Pass layers;
+    bool layerNoted[2]{}, layerFailed{};
     std::array<ComPtr<ID3D11RasterizerState>,3> raster;
     ComPtr<ID3D11Buffer> constants, selectedIndices;
     std::vector<Mesh> meshes;
@@ -247,6 +264,7 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
         }
         mesh.texture=texture->second;
         mesh.cutout=group.cutout;
+        mesh.reciprocal=!mesh.texture.opaque && ReciprocalPairs(group);
         mesh.order=group.indices;
         mesh.ranges=group.ranges;
         mesh.selected.reserve(mesh.ranges.size());
@@ -290,6 +308,10 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
     depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
     depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
     if (FAILED(device->CreateDepthStencilState(&depth,scene->depth.GetAddressOf()))) return {};
+    // Do not change Opaque-only packages, including ones with texture alpha.
+    if (std::any_of(scene->meshes.begin(),scene->meshes.end(),[](const auto& mesh){
+            return mesh.cutout && !mesh.texture.opaque;
+        }) && !scene->layers.Create(device,depth)) return {};
     D3D11_BLEND_DESC blend{};
     blend.RenderTarget[0]={TRUE,D3D11_BLEND_SRC_ALPHA,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,
         D3D11_BLEND_ONE,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,D3D11_COLOR_WRITE_ENABLE_ALL};
@@ -362,6 +384,12 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     std::memcpy(map.pData,&projection,sizeof projection);
     ctx->Unmap(scene.constants.Get(),0);
 
+    const bool layered=bool(scene.layers.solid);
+    if (layered && !scene.layers.surfaces.Prepare(device.Get(),target,w,h)) {
+        if (!scene.layerFailed) FrameDiagnosticsNote("Layered alpha surfaces unavailable; no package draw.\n");
+        scene.layerFailed=true;
+        return false;
+    }
     const auto preparationEnd=diagnose?FrameTick():0;
     auto& timing=scene.timings[mirror];
     const bool sampled=diagnose && timing.Begin(ctx,scene.adapter.Get(),mirror);
@@ -379,21 +407,47 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     ID3D11PixelShader* current=nullptr;
     ctx->PSSetSamplers(0,1,scene.sampler.GetAddressOf());
     constexpr UINT stride=sizeof(dx11z::WorldAtlasVertex), offset=0;
-    for (bool opaque : {true,false}) {
-        ctx->OMSetBlendState(opaque?nullptr:scene.blend.Get(),nullptr,~0u);
+    unsigned activeCull=cull;
+    enum class Phase { Opaque, Legacy, Solid, Partial };
+    auto draw=[&](Phase phase) {
         for (const auto& mesh : scene.meshes) {
             const unsigned indices=selected ? mesh.count : mesh.order.size();
-            if (!indices || mesh.texture.opaque!=opaque) continue;
+            if (!indices || mesh.texture.opaque!=(phase==Phase::Opaque)) continue;
             auto* next=mesh.cutout ? scene.cutout.Get() : scene.pixel.Get();
+            if (phase==Phase::Solid) next=scene.layers.solid.Get();
+            if (phase==Phase::Partial)
+                next=mesh.cutout ? scene.layers.cutout.Get() : scene.layers.regular.Get();
             if (next!=current) {
                 ctx->PSSetShader(next,nullptr,0);
                 current=next;
+            }
+            const unsigned mode=layered && mesh.reciprocal && cull==D3D11_CULL_NONE ?
+                unsigned(D3D11_CULL_BACK) : cull;
+            if (mode!=activeCull) {
+                ctx->RSSetState(scene.raster[mode-1].Get());
+                activeCull=mode;
             }
             ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);
             ctx->IASetIndexBuffer(selected?scene.selectedIndices.Get():mesh.indices.Get(),DXGI_FORMAT_R16_UINT,0);
             ctx->PSSetShaderResources(0,1,mesh.texture.tile.GetAddressOf());
             ctx->DrawIndexed(indices,selected?mesh.first:0,0);
         }
+    };
+    ctx->OMSetBlendState(nullptr,nullptr,~0u);
+    draw(Phase::Opaque);
+    if (layered) {
+        draw(Phase::Solid);
+        scene.layers.Begin(ctx,depth);
+        draw(Phase::Partial);
+        scene.layers.Resolve(ctx,target,scene.blend.Get(),scene.raster[0].Get());
+        if (diagnose && !scene.layerNoted[mirror]) {
+            scene.layerNoted[mirror]=true;
+            FrameDiagnosticsNote(mirror ? "Layered alpha: mirror WBOIT submitted.\n" :
+                                          "Layered alpha: main WBOIT submitted.\n");
+        }
+    } else {
+        ctx->OMSetBlendState(scene.blend.Get(),nullptr,~0u);
+        draw(Phase::Legacy);
     }
     if (diagnose) {
         const auto end=FrameTick();
