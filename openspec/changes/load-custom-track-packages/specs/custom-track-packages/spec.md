@@ -115,3 +115,18 @@ The loader SHALL reject unsupported versions, missing required resources, duplic
 
 - **WHEN** one package is incomplete or two packages claim the same ID
 - **THEN** the affected packages are reported and the unrelated valid circuit remains playable
+
+### Requirement: Transparent file tracing
+
+Resource tracing SHALL preserve the file-open result and Windows last-error status
+reported to the game for package and pass-through requests.
+
+#### Scenario: An installed package loses a resource
+
+- **WHEN** a declared file disappears after discovery and the game opens it with tracing enabled
+- **THEN** the game receives the same failed open and file-not-found error as with tracing disabled
+
+#### Scenario: A package resource is locked
+
+- **WHEN** an existing handle prevents the game from opening a resource with the requested sharing mode
+- **THEN** the game receives the sharing violation at both trace and normal log levels

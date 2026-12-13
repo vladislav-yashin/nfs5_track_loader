@@ -65,11 +65,16 @@ The engine opens every track resource by name through the Win32 file layer, so t
 the same name. This keeps the installation byte-identical, needs no knowledge of CRP/FSH/EDG
 formats, and covers resource names that are not listed in the manifest.
 
-The redirect is installed as an additional `CreateFileA`/`GetFileAttributesA` import hook. NFS5
-Enhanced already redirects `FEData`/`GameData` reads through the same imports, and IAT chains
-compose in install order (loader -> Enhanced -> system), unlike two inline hooks on the same engine
-entry point. Names are matched case-insensitively after path folding, only inside
+The redirect hooks the executable's `CreateFileA` import and chains to the previous
+handler so that NFS5 Enhanced can also redirect gameplay reads. The supported
+executable has no matching `GetFileAttributesA` import. Names are matched case-insensitively after path folding, only inside
 `GameData/Track`, and only when the package contains the requested file.
+
+The hook preserves the caller's thread-local Windows error across path resolution.
+It restores that value before invoking the next handler, then captures the handler's
+last error immediately after the call. A scope guard restores the result after
+logging, renderer notifications and temporary path cleanup. This covers successful
+opens that report a status as well as failed opens.
 
 ### Racing lines are required package resources
 

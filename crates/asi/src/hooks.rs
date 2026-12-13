@@ -139,6 +139,19 @@ fn original_create_file_a() -> CreateFileAFn {
     unsafe { core::mem::transmute(ORIGINAL_CREATE_FILE_A.load(Ordering::SeqCst)) }
 }
 
+unsafe extern "system" {
+    fn GetLastError() -> u32;
+    fn SetLastError(error: u32);
+}
+
+struct RestoreLastError(u32);
+
+impl Drop for RestoreLastError {
+    fn drop(&mut self) {
+        unsafe { SetLastError(self.0) };
+    }
+}
+
 unsafe extern "system" fn create_file_hook(
     name: *const u8,
     desired_access: u32,
@@ -148,11 +161,15 @@ unsafe extern "system" fn create_file_hook(
     attributes: u32,
     template: *mut c_void,
 ) -> *mut c_void {
+    // Drop this last, after logging, renderer notifications and path cleanup.
+    let mut error = RestoreLastError(unsafe { GetLastError() });
     let original = original_create_file_a();
-    if name.is_null() {
-        return unsafe {
+    let mut open = |path| {
+        // Keep the caller's error intact across path resolution and tracing.
+        unsafe { SetLastError(error.0) };
+        let handle = unsafe {
             original(
-                name,
+                path,
                 desired_access,
                 share_mode,
                 security,
@@ -161,19 +178,15 @@ unsafe extern "system" fn create_file_hook(
                 template,
             )
         };
+        // Successful OPEN_ALWAYS and CREATE_ALWAYS can also report a status.
+        error.0 = unsafe { GetLastError() };
+        handle
+    };
+    if name.is_null() {
+        return open(name);
     }
     let Some(files) = FILES.get() else {
-        return unsafe {
-            original(
-                name,
-                desired_access,
-                share_mode,
-                security,
-                disposition,
-                attributes,
-                template,
-            )
-        };
+        return open(name);
     };
 
     let requested = unsafe { read_c_string(name) };
@@ -208,29 +221,9 @@ unsafe extern "system" fn create_file_hook(
                 log::warn(format!(
                     "package path for '{requested}' is not a valid C string"
                 ));
-                return unsafe {
-                    original(
-                        name,
-                        desired_access,
-                        share_mode,
-                        security,
-                        disposition,
-                        attributes,
-                        template,
-                    )
-                };
+                return open(name);
             };
-            let handle = unsafe {
-                original(
-                    target.as_ptr().cast(),
-                    desired_access,
-                    share_mode,
-                    security,
-                    disposition,
-                    attributes,
-                    template,
-                )
-            };
+            let handle = open(target.as_ptr().cast());
             if log::trace_enabled() {
                 log::trace(format!(
                     "open     package   '{requested}' -> '{}'",
@@ -266,17 +259,7 @@ unsafe extern "system" fn create_file_hook(
                     requested
                 ));
             }
-            let handle = unsafe {
-                original(
-                    name,
-                    desired_access,
-                    share_mode,
-                    security,
-                    disposition,
-                    attributes,
-                    template,
-                )
-            };
+            let handle = open(name);
             if handle as isize != -1
                 && kind == crate::vfs::RequestKind::Track
                 && requested.to_ascii_lowercase().ends_with(".crp")

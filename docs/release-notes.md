@@ -1,5 +1,17 @@
 # Release notes
 
+## File tracing fix, 2026-12-13
+
+The loader preserves the Windows last-error status across resource tracing
+and renderer notifications. The x86 smoke check now attempts a conflicting
+open with logging at both levels. The original build returned 183 with
+tracing enabled. The fixed build returned 32 for a sharing violation and 2
+for a missing file in both modes. All 13 staged package resource roles
+returned their expected data.
+
+The player accepted the manual gameplay checks after repeated testing of
+the single ASI. Matched two-lap performance measurements remain unreported.
+
 ## Single ASI local build, 2026-12-13
 
 The loader and package renderer now ship in one x86 `nfs5_custom_tracks.asi`.
@@ -25,7 +37,6 @@ was unchanged.
 - The player confirmed a successful live run on Brands Hatch Indy with
   `2acfd63`. The loader registered three packages. The last logged counters
   showed 18,460 main frames and 8,415 GPU mirror passes from 8,415 submissions.
-  Detailed visual checks, camera transitions and matched two-lap timing remain open.
 - In a separate x86 file-layer check, all 13 resource roles returned the
   expected test data. After removal and restart the scan listed only the 15
   stock test entries. A missing file returned an invalid handle at both log

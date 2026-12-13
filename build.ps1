@@ -69,6 +69,14 @@ try {
             throw "The smoke output does not contain '$expected'."
         }
     }
+    # A new process reloads the INI and repeats the same file-open checks with tracing.
+    Set-Content -LiteralPath (Join-Path $sandbox 'nfs5_custom_tracks.ini') -Value 'LogLevel = 0' -Encoding ascii
+    $traceSmoke = & (Join-Path $release 'nfs5-asi-smoke.exe') $asi $sandbox
+    if ($LASTEXITCODE -ne 0) { throw 'The traced ASI smoke test failed.' }
+    $traceLog = Get-Content (Join-Path $sandbox 'nfs5_custom_tracks.log') -Raw
+    if ($traceLog -notmatch '\[TRACE\].*package.*brands_hatch_indy\.crp') {
+        throw 'The traced smoke test did not exercise package logging.'
+    }
     Remove-Item -Recurse -Force $sandbox
 
     Write-Host "loader: $asi"

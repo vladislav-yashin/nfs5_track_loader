@@ -13,12 +13,14 @@ const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 const GENERIC_READ: u32 = 0x8000_0000;
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 const OPEN_EXISTING: u32 = 3;
+const ERROR_SHARING_VIOLATION: u32 = 32;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
     fn FreeLibrary(module: *mut c_void) -> i32;
+    fn GetLastError() -> u32;
     fn CreateFileA(
         name: *const u8,
         access: u32,
@@ -128,6 +130,26 @@ fn check_redirect(root: &Path) {
     };
     if handle == INVALID_HANDLE_VALUE {
         fail("the layer did not serve GameData\\Track\\brands_hatch_indy.crp");
+    }
+
+    // The second open denies sharing with the existing reader. This exercises
+    // the redirected failure path without changing or removing package files.
+    let conflicting = unsafe {
+        CreateFileA(
+            requested.as_ptr(),
+            GENERIC_READ,
+            0,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = unsafe { GetLastError() };
+    if conflicting != INVALID_HANDLE_VALUE || error != ERROR_SHARING_VIOLATION {
+        fail(&format!(
+            "expected a sharing violation (32), got handle {conflicting:p} and error {error}"
+        ));
     }
 
     let mut buffer = [0_u8; 32];

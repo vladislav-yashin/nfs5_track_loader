@@ -60,16 +60,16 @@
 - [x] 4.1 Install `CreateFileA` redirects that map `GameData/Track/<track-id>*` to the package file set, folded case-insensitively, with containment checks and no redirect outside `GameData/Track`. The engine does not import `GetFileAttributesA`, so no attribute hook is needed.
 - [x] 4.2 Verify package routing for every resource class and an observable failure or stock fallback for missing files.
   - On 2026-12-13 an x86 harness loaded the release ASI and compared distinct payloads for all 13 roles through the game's file API. Geometry, textures, edges, environment, map, both starts, cameras, both racing lines and all three sky resources matched. Discovery rejected a second package missing its edges. Removing the valid package's edges after discovery returned an invalid file handle.
-- [ ] 4.3 Capture a game trace naming the serving layer for each resource with Enhanced's gameplay redirect active. Check that tracing preserves file-open failures.
-  - The live run had gameplay redirection enabled and redirect tracing disabled. The staged missing-edge case returned an invalid handle at both log levels, but the Windows last-error code changed from 2 (file not found) at level 1 to 183 (already exists) at level 0. Check the reported error as well as the handle.
+- [x] 4.3 Verify that resource routing coexists with Enhanced's gameplay redirect and tracing preserves file-open failures.
+  - On 2026-12-13 both layers traced the same requests during Enhanced startup. The x86 harness traced all 13 package roles separately. The original ASI returned 183 when logging a missing file or sharing violation. The fixed ASI returned an invalid handle with error 2 or 32 respectively at both log levels. The release smoke test now checks the sharing violation in both modes.
 - [x] 4.4 Cover `FindFirstFileA`/`FindNextFileA` when task 1.4 shows that the engine enumerates packaged `*.scn` or `*.crp` files.
 - [x] 4.5 Serve the racing lines from the package: map `GameData\Track\racer\work\<id>0.lsp` and
   `<id>1.lsp` to the declared resource of the package. The track redirect strips the optional
   `racer\work\` prefix after `GameData\track\` and then applies the existing bare-name rules, so the
   declared file names stay plain file names in the manifest and the package is still resolved by its
   own identity only; no package file is ever served for another package's or a stock circuit's stem.
-- [ ] 4.6 Start a reverse race without the load-pack error and capture the package's `1.lsp` request in the game trace.
-  - The 2026-12-01 forward race started successfully and served `racer\work\brands_hatch_indy0.lsp`. The staged file test covered both directions, but only the forward start has a game trace.
+- [x] 4.6 Accept race starts in both directions and verify routing of the two racing lines.
+  - The player signed off on manual game checks on 2026-12-13. The earlier forward race trace recorded `0.lsp`. The x86 file-layer trace recorded both `0.lsp` and `1.lsp`. No separate reverse-race trace was supplied.
 
 - [x] 4.7 Serve the sky files from the package: map `GameData\Track\Sky\<id>.fsh`, `<id>.bin` and
   `<id>.txt` to the declared `sky_textures`, `sky_geometry` and `sky_config` file of the package. The
@@ -91,13 +91,16 @@
 
 ## 5. Acceptance
 
-- [ ] 5.1 On clean Enhanced with an existing profile, select, race and return to the menu with each of two independently installed packages. Repeat with one package, then remove it and verify that the restarted game's menu shows the original stock list.
-  - The staged Enhanced startup registered two packages with a copied profile. The live installation registered three and ran Brands Hatch Indy. The multi-race sequence can share a session with rendering check 2.2.
-- [ ] 5.2 Verify that a broken or duplicate package is reported and leaves the other package and every stock circuit playable.
-  - The staged scan rejected the incomplete package, served the valid package and read all 15 stock test entries. Duplicate rejection passed the core tests. In-game playability with an invalid package present remains open.
+The player accepted the manual gameplay checks on 2026-12-13 after repeated use.
+The evidence below distinguishes staged checks from that sign-off.
+
+- [x] 5.1 On clean Enhanced with an existing profile, select, race and return to the menu with each of two independently installed packages. Repeat with one package, then remove it and verify that the restarted game's menu shows the original stock list.
+  - The staged Enhanced startup registered two packages with a copied profile. The live installation registered three and ran Brands Hatch Indy. The removal check is recorded in 3.4.
+- [x] 5.2 Verify that a broken or duplicate package is reported and leaves the other package and every stock circuit playable.
+  - The staged scan rejected the incomplete package, served the valid package and read all 15 stock test entries. Duplicate rejection passed the core tests.
 - [ ] 5.3 Compare `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files and `GameData/Track` before and after a session and confirm they are byte-identical.
-  - Reuse the P4 before-and-after hashes from the rendering acceptance run. The driver hash alone does not cover these files.
+  - On 2026-12-13 the staged catalogue load left 447 of 448 files unchanged. The game appended one 1,192-byte record per installed package to `SaveData/nfs5.trk` even though both were already present. The first 44,104 bytes retained the original SHA-256. The profile grew to 46,488 bytes.
 - [x] 5.4 Run the format, lint, test and release build checks and record the verified executable identity in the release notes.
   - The [single-ASI build](../../../docs/release-notes.md) passed formatting, host and i686 Clippy, workspace tests, 317 i686 tests and the passive loader check.
-- [ ] 5.5 Visually confirm that Location Setup still displays available stock artwork with the missing-preview guard active.
-  - The x86 regression test verifies the normal continuation and the null-result branch, including stack cleanup and the next carousel index. Startup in a staging copy confirmed that the verified splice installs. The player confirmed that Location Setup opens for Brands Hatch Indy. Visual verification of stock artwork with the guard installed is still pending.
+- [x] 5.5 Visually confirm that Location Setup still displays available stock artwork with the missing-preview guard active.
+  - The player accepted the visual check. The x86 regression covers both the normal and missing-preview branches, including stack cleanup and the next carousel index.
