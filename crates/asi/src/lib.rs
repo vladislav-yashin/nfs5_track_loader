@@ -8,6 +8,8 @@
 //! the file layer that serves package resources, catalogue injection and the
 //! front-end display names of the injected circuits.
 
+#[cfg(any(target_arch = "x86", test))]
+mod arena;
 mod config;
 #[cfg(target_arch = "x86")]
 mod find;
@@ -102,6 +104,15 @@ fn run() {
     if !config.enabled {
         log::info("loader disabled by configuration");
         return;
+    }
+
+    #[cfg(target_arch = "x86")]
+    if executable_verified && config.expanded_track_arena {
+        let module = unsafe { GetModuleHandleW(core::ptr::null()) };
+        match arena::expand(module as usize) {
+            Ok(()) => log::info("native track arena: 28 MiB requested before allocation"),
+            Err(reason) => log::warn(format!("native track arena unchanged: {reason}")),
+        }
     }
 
     let stock = load_catalogue(&root);

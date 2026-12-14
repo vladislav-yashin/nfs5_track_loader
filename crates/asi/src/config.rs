@@ -20,6 +20,8 @@ pub const DEFAULT_PLUGIN: &str = "dx11z.dll";
 pub struct Config {
     /// When false the loader only logs and installs nothing.
     pub enabled: bool,
+    /// Opt in to a fixed 28 MiB native track arena in the verified game build.
+    pub expanded_track_arena: bool,
     /// Same scale as NFS5 Enhanced: `0` trace, `1` info, `2` warnings, `3` errors, `4` silent.
     pub log_level: u8,
     /// When false the catalogue and circuit-list injection stays off.
@@ -54,6 +56,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: true,
+            expanded_track_arena: false,
             log_level: 1,
             inject_catalogue: true,
             // Opt in only while visual fidelity and performance are unverified.
@@ -104,6 +107,11 @@ impl Config {
                 "enabled" => {
                     if let Some(enabled) = parse_bool(value) {
                         config.enabled = enabled;
+                    }
+                }
+                "expandedtrackarena" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.expanded_track_arena = enabled;
                     }
                 }
                 "loglevel" => {
@@ -250,6 +258,16 @@ mod tests {
             Config::parse("; comment\n[Loader]\nEnabled = no\nLogLevel = 3\nUnknown = 1\n");
         assert!(!config.enabled);
         assert_eq!(config.log_level, 3);
+    }
+
+    #[test]
+    fn reads_the_arena_switch() {
+        assert!(!Config::default().expanded_track_arena);
+        assert!(Config::parse("ExpandedTrackArena = on").expanded_track_arena);
+        assert!(!Config::parse("ExpandedTrackArena = 28").expanded_track_arena);
+        assert!(
+            !Config::parse("ExpandedTrackArena = 1\nExpandedTrackArena = off").expanded_track_arena
+        );
     }
 
     #[test]

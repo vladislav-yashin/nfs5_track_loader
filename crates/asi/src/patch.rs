@@ -310,3 +310,39 @@ pub(crate) unsafe fn redirect_present_call(site: usize, target: usize) -> Result
     }
     Ok(())
 }
+
+/// Changes a single verified instruction operand in executable memory.
+///
+/// # Safety
+/// The caller must pass a known game instruction that is not executing.
+pub(crate) unsafe fn replace_byte(
+    address: usize,
+    expected: u8,
+    replacement: u8,
+) -> Result<(), &'static str> {
+    let dst = address as *mut u8;
+    let mut old = 0;
+    if unsafe { VirtualProtect(dst.cast(), 1, PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+        return Err("cannot make the game initializer writable");
+    }
+    let result = if unsafe { dst.read_volatile() } == expected {
+        unsafe { dst.write_volatile(replacement) };
+        let process = unsafe { GetCurrentProcess() };
+        if unsafe { FlushInstructionCache(process, dst.cast(), 1) } == 0 {
+            unsafe {
+                dst.write_volatile(expected);
+                FlushInstructionCache(process, dst.cast(), 1);
+            }
+            Err("cannot flush the instruction cache; operand restored")
+        } else {
+            Ok(())
+        }
+    } else {
+        Err("the size operand changed after verification")
+    };
+    let mut ignored = 0;
+    if unsafe { VirtualProtect(dst.cast(), 1, old, &mut ignored) } == 0 {
+        crate::log::error("could not restore the initializer page protection");
+    }
+    result
+}

@@ -102,3 +102,12 @@ image size `0x002E3000`) and disables itself on any other build instead of patch
 - [Custom track rendering](openspec/specs/custom-track-rendering/spec.md)
 
 See [AGENTS.md](AGENTS.md) for workflow and provenance rules.
+
+### Large custom tracks
+
+If a large track cannot load with the stock 24 MiB native track arena, set
+`ExpandedTrackArena = 1` in `nfs5_custom_tracks.ini` and restart the game.
+The loader requests 28 MiB on the verified executable before the arena exists.
+It does not replace or modify Porsche.exe on disk. The default is off; set the
+option back to 0 and restart to restore stock behavior. This is separate from
+the accelerated renderer's texture budget.
