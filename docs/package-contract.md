@@ -163,6 +163,32 @@ version markers leave both axes on repeat. Earlier loaders ignore the extra
 file. This option neither enables acceleration nor changes the native renderer,
 collision, UVs, draw selection, filtering quality or the FSH archive.
 
+## Optional accelerated baked vertex lighting
+
+For an accelerated package with baked static lighting, write the lighting into
+the CRP's native `df` vertex-colour stream, not a separate texture or geometry
+pass. The accelerated path supports opaque RGB vertex colours (alpha must be
+255); primitives without a diffuse stream retain neutral white modulation.
+Vertex lighting modulates the texture RGB without changing texture alpha,
+material transparency, collision or native resource loading.
+
+Place an optional `<geometry filename>.diffuse` sibling next to the geometry
+(e.g. `example.crp.diffuse`). Its bytes are the ASCII prefix
+`NFS5-CRP-DIFFUSE-1 ` (with one trailing space), followed by the 64 lowercase
+hexadecimal SHA-256 digits of the final CRP bytes and a single LF. Do not
+include a BOM, CR or manifest field. Compute both sibling markers again after
+any change to the CRP; the sampler and diffuse options are independent.
+
+```python
+marker = b"NFS5-CRP-DIFFUSE-1 " + hashlib.sha256(final_crp).hexdigest().encode("ascii") + b"\n"
+```
+
+A missing, invalid or mismatched marker does not opt into baked RGB in the
+accelerated renderer. Geometry that requires baked RGB then retains the
+existing native fallback rather than silently dropping the vertex colours.
+Earlier loaders can ignore the optional file. Verify the package as a unit
+before publishing; the marker does not authenticate the author.
+
 ## Directions and mirroring
 
 The engine owns direction and mirroring. Both start scenes are required because either direction
