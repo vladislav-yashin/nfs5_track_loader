@@ -118,6 +118,51 @@ Everything else in the directory is ignored.
 
 Unknown manifest fields are rejected, not ignored, so a typo can never silently drop a resource.
 
+## Optional accelerated texture addressing
+
+Schema 1 packages normally repeat U and V in the accelerated renderer. This
+remains true for legacy packages even when their material templates contain
+zeroes. To use intentional per-material addressing:
+
+1. Set each exported material's U and V address explicitly. For example, a
+   strip using glTF `wrapS=33071` (clamp) and `wrapT=10497` (repeat) maps to
+   `[0,1]`. Do not infer this setting from a file name or UV range. Audit
+   every referenced material, including inherited templates, before opting in.
+2. Write unsigned little-endian 32-bit U and V values at offsets 68 and 72
+   from the start of each supported single-texture `mt` payload. `0` selects
+   clamp-to-edge and `1` selects repeat. This works independently for Opaque
+   and FullAmbient materials sharing an image. An unknown value causes
+   **both axes of that material** to repeat. There is no mirror mode in v1.
+3. Only after producing the **final uncompressed CRP bytes**, put a marker
+   next to the geometry. Its name is `resources.geometry` with the literal
+   suffix `.samplers` appended, not substituted (e.g. `example.crp.samplers`).
+   The marker is exactly 85 ASCII bytes, no BOM or CR: `NFS5-CRP-SAMPLERS-1 `
+   (including one trailing space), 64 lowercase SHA-256 hex digits of the
+   geometry bytes, then one LF byte. The hash checks freshness, not authorship.
+   A clean staging directory can use this helper (no overwrite):
+
+   ```powershell
+   .\tools\write-sampler-marker.ps1 -Geometry .\CustomTracks\example\example.crp
+   ```
+
+   An in-memory exporter uses the equivalent bytes:
+
+   ```python
+   marker = b"NFS5-CRP-SAMPLERS-1 " + hashlib.sha256(final_crp).hexdigest().encode("ascii") + b"\n"
+   ```
+
+4. Include the marker **only when explicitly enabled** in both the ZIP and
+   the staged package, beside the exact geometry above. Do not add a manifest
+   field. Verify the decompressed bytes, stage a complete new directory and
+   replace it as a unit. Omitting the optional marker in an update must not
+   leave a previous marker behind. Recompute it after any geometry change.
+
+The single optional file is checked at package preparation, not per draw.
+Absent, inaccessible, reparse-point, stale, malformed, oversized or unknown
+version markers leave both axes on repeat. Earlier loaders ignore the extra
+file. This option neither enables acceleration nor changes the native renderer,
+collision, UVs, draw selection, filtering quality or the FSH archive.
+
 ## Directions and mirroring
 
 The engine owns direction and mirroring. Both start scenes are required because either direction

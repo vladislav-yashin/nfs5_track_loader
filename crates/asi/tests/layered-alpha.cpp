@@ -18,7 +18,7 @@ constexpr unsigned magenta=0xffff00ff;
 constexpr D3D11_RECT whole{0,0,size,size}, window{8,8,24,24};
 
 void WriteTiles(const std::filesystem::path& path) {
-    // All tiles are 2x1, both FULL and PARTIAL pixels can share a material.
+    // The final tile is a 2x2 address probe. Other tiles are 2x1.
     constexpr unsigned tiles[][2]={
         {0xffff0000,0xffff0000}, // red solid backdrop
         {0x0a0000ff,0x0a0000ff}, // blue, at the FullAmbient threshold
@@ -26,18 +26,20 @@ void WriteTiles(const std::filesystem::path& path) {
         {0x800000ff,0x800000ff}, // blue fence
         {0x8000ff00,0x8000ff00}, // green foliage
         {0xff00ff00,0x0000ff00}, // opaque trunk in an alpha texture
-        {0xffff0000,0x00ff0000}  // minified cutout
+        {0xffff0000,0x00ff0000}, // minified cutout
+        {0xffff0000,0xff00ff00}  // first row; second row is blue, yellow
     };
     constexpr unsigned count=std::size(tiles);
     std::vector<unsigned> data{0x49504853,0,count,0};
     for (unsigned i=0;i<count;++i) {
         data.push_back(i+1);
-        data.push_back(16+8*count+24*i);
+        data.push_back(16+8*count+24*i+(i==7?4u:0u)); // tile 7 has a mip
     }
     for (unsigned i=0;i<count;++i) {
-        const bool mip=i+1==count;
-        data.insert(data.end(),{0x7d,0x10002,0,mip?0x10000000u:0u,tiles[i][0],tiles[i][1]});
+        const bool mip=i==6, grid=i==7;
+        data.insert(data.end(),{0x7d,grid?0x20002u:0x10002u,0,mip?0x10000000u:0u,tiles[i][0],tiles[i][1]});
         if (mip) data.push_back(0x80ff0000);
+        if (grid) data.insert(data.end(),{0xff0000ff,0xffffff00});
     }
     data[1]=data.size()*sizeof(unsigned);
     Check(!std::filesystem::exists(path),"expected a fresh fixture path");
@@ -169,6 +171,21 @@ int wmain(int argc,wchar_t** argv) try {
     legacy.Add(4,1,false);
     legacy.Add(1,4,false);
     auto old=legacy.Upload(device.Get(),argv[1]);
+    Scene addressing;
+    for (unsigned index=0;index<4;++index) {
+        addressing.Add(8,4.f-index,false,true,false,1.25f);
+        auto& m=addressing.atlas.back();
+        for (auto& vertex : m.vertices) vertex.m_Uv[1]=-1173.25f;
+        m.clampU=(index&1)!=0;
+        m.clampV=(index&2)!=0;
+    }
+    auto grid=addressing.Upload(device.Get(),argv[1]);
+    Scene strip;
+    strip.Add(1,4,false);
+    strip.Add(6,1,true,true,false,1.f); // duplicate image, filtered over U=1
+    strip.Add(6,1,true,true,false,1.f);
+    strip.atlas.back().clampU=true;
+    auto edge=strip.Upload(device.Get(),argv[1]);
     for (unsigned samples : {1u,4u,1u}) {
         Probe probe(device.Get(),ctx.Get(),samples);
         // Force preflight failure. Not even the solid backdrop may be drawn.
@@ -198,6 +215,15 @@ int wmain(int argc,wchar_t** argv) try {
         Expect(probe.Pixel(*scene,{16,64,80},1,.1f),magenta,"native depth occlusion");
         Expect(probe.Pixel(*scene,{80,16},1,1,false),magenta,"invalid selection");
         Expect(probe.Pixel(*old),0xff3f00c0,"Opaque-only rendering unchanged");
+        // The same image must not leak its sampler across materials or views.
+        Expect(probe.Pixel(*grid,{16}),0xff0000ff,"repeat both axes");
+        Expect(probe.Pixel(*grid,{32}),0xffffff00,"clamp U, repeat negative V");
+        Expect(probe.Pixel(*grid,{48}),0xffff0000,"repeat U, clamp V");
+        Expect(probe.Pixel(*grid,{64}),0xff00ff00,"clamp both axes");
+        Expect(probe.Pixel(*grid),0xff00ff00,"main view, nearest clamped material");
+        Expect(probe.Pixel(*edge,{16,32}),0xff807f00,"wrapped alpha bleeds across U");
+        Expect(probe.Pixel(*edge,{16,48}),0xffff0000,"clamped alpha stays transparent");
+        Expect(probe.Pixel(*edge,{16,32}),0xff807f00,"wrapped material restored");
         std::printf("Layered transparency tests passed, %ux MSAA.\n",samples);
     }
     return 0;

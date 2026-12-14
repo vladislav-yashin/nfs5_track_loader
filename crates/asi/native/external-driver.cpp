@@ -283,6 +283,24 @@ void BeginPackageRendering() {
     if (!gamePackage) gamePackage = new PackageBinding;
 }
 namespace {
+bool HasSamplerMarker(const wchar_t* geometry, const Digest& digest) {
+    // Opt in once during asynchronous preparation. The marker contains no
+    // paths and is never needed for package discovery or acceleration.
+    const std::wstring path=std::wstring(geometry)+L".samplers";
+    const auto raw=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                               nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (raw==INVALID_HANDLE_VALUE) return false;
+    std::unique_ptr<void,decltype(&CloseHandle)> input(raw,CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(raw)!=FILE_TYPE_DISK || !GetFileInformationByHandle(raw,&info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        info.nFileSizeHigh!=0 || info.nFileSizeLow!=SamplerMarkerBytes) return false;
+    std::array<unsigned char,SamplerMarkerBytes> marker{};
+    DWORD count=0;
+    return ReadFile(raw,marker.data(),static_cast<DWORD>(marker.size()),&count,nullptr) &&
+        count==marker.size() && MatchesSamplerMarker(marker,digest);
+}
+
 bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
     using Handle=std::unique_ptr<void,decltype(&CloseHandle)>;
     const auto raw=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
@@ -301,9 +319,10 @@ bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
     const auto bytes=static_cast<const unsigned char*>(view.get());
     std::memcpy(loaded.header.data(),bytes,loaded.header.size());
     Sha256 hash;
-    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry) &&
-        BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.size) &&
-        hash.Add(bytes,loaded.size) && hash.Finish(loaded.digest);
+    if (!hash.Add(bytes,loaded.size) || !hash.Finish(loaded.digest)) return false;
+    const bool materialAddressing=HasSamplerMarker(path,loaded.digest);
+    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry,materialAddressing) &&
+        BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.size);
 }
 PreparedPackage Prepare(PackagePaths paths, ComPtr<ID3D11Device> device) {
     PreparedPackage loaded;

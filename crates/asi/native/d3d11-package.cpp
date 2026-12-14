@@ -50,6 +50,7 @@ struct Texture {
 struct Mesh {
     ComPtr<ID3D11Buffer> vertices, indices;
     Texture texture;
+    ComPtr<ID3D11SamplerState> sampler;
     bool cutout{}, reciprocal{};
     std::vector<std::uint16_t> order;
     std::vector<AtlasRange> ranges;
@@ -219,7 +220,6 @@ struct D3DScene {
     ComPtr<ID3D11VertexShader> vertex;
     ComPtr<ID3D11PixelShader> pixel, cutout;
     ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11BlendState> blend;
     layered::Pass layers;
@@ -253,6 +253,13 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
     unsigned capacity=0;
     std::uint64_t residentTextureBytes=0;
     std::unordered_map<unsigned,Texture> textureCache;
+    std::array<ComPtr<ID3D11SamplerState>,4> samplerCache;
+    D3D11_SAMPLER_DESC sampler{};
+    sampler.Filter=D3D11_FILTER_ANISOTROPIC;
+    sampler.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
+    sampler.MaxAnisotropy=8;
+    sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    sampler.MaxLOD=D3D11_FLOAT32_MAX;
     for (unsigned i=0;i<atlas.size();++i) {
         const auto& group=atlas[i];
         auto& mesh=scene->meshes[i];
@@ -263,6 +270,14 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
             return {};
         }
         mesh.texture=texture->second;
+        // Two materials may use the same SHPI image with different tiling.
+        auto& state=samplerCache[(group.clampU?1:0) | (group.clampV?2:0)];
+        if (!state) {
+            sampler.AddressU=group.clampU ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+            sampler.AddressV=group.clampV ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+            if (FAILED(device->CreateSamplerState(&sampler,state.GetAddressOf()))) return {};
+        }
+        mesh.sampler=state;
         mesh.cutout=group.cutout;
         mesh.reciprocal=!mesh.texture.opaque && ReciprocalPairs(group);
         mesh.order=group.indices;
@@ -316,13 +331,6 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
     blend.RenderTarget[0]={TRUE,D3D11_BLEND_SRC_ALPHA,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,
         D3D11_BLEND_ONE,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,D3D11_COLOR_WRITE_ENABLE_ALL};
     if (FAILED(device->CreateBlendState(&blend,scene->blend.GetAddressOf()))) return {};
-    D3D11_SAMPLER_DESC sampler{};
-    sampler.Filter=D3D11_FILTER_ANISOTROPIC;
-    sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
-    sampler.MaxAnisotropy=8;
-    sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
-    sampler.MaxLOD=D3D11_FLOAT32_MAX;
-    if (FAILED(device->CreateSamplerState(&sampler,scene->sampler.GetAddressOf()))) return {};
     const D3D11_BUFFER_DESC params{sizeof(Projection),D3D11_USAGE_DYNAMIC,D3D11_BIND_CONSTANT_BUFFER,D3D11_CPU_ACCESS_WRITE,0,0};
     const D3D11_BUFFER_DESC selection{capacity*2,D3D11_USAGE_DYNAMIC,D3D11_BIND_INDEX_BUFFER,D3D11_CPU_ACCESS_WRITE,0,0};
     if (FAILED(device->CreateBuffer(&params,nullptr,scene->constants.GetAddressOf())) ||
@@ -405,7 +413,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     ctx->VSSetShader(scene.vertex.Get(),nullptr,0);
     ctx->VSSetConstantBuffers(0,1,scene.constants.GetAddressOf());
     ID3D11PixelShader* current=nullptr;
-    ctx->PSSetSamplers(0,1,scene.sampler.GetAddressOf());
+    ID3D11SamplerState* currentSampler=nullptr;
     constexpr UINT stride=sizeof(dx11z::WorldAtlasVertex), offset=0;
     unsigned activeCull=cull;
     enum class Phase { Opaque, Legacy, Solid, Partial };
@@ -413,6 +421,10 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
         for (const auto& mesh : scene.meshes) {
             const unsigned indices=selected ? mesh.count : mesh.order.size();
             if (!indices || mesh.texture.opaque!=(phase==Phase::Opaque)) continue;
+            if (mesh.sampler.Get()!=currentSampler) {
+                currentSampler=mesh.sampler.Get();
+                ctx->PSSetSamplers(0,1,&currentSampler);
+            }
             auto* next=mesh.cutout ? scene.cutout.Get() : scene.pixel.Get();
             if (phase==Phase::Solid) next=scene.layers.solid.Get();
             if (phase==Phase::Partial)

@@ -133,7 +133,20 @@ struct Primitive {
 };
 }
 
-bool ReadPackageGeometry(std::span<const unsigned char> file, std::vector<AtlasMaterial>& result) {
+bool MatchesSamplerMarker(std::span<const unsigned char> marker, const std::array<unsigned char,32>& digest) {
+    constexpr std::string_view prefix="NFS5-CRP-SAMPLERS-1 ";
+    constexpr char hex[]="0123456789abcdef";
+    static_assert(prefix.size()+64+1==SamplerMarkerBytes);
+    if (marker.size()!=SamplerMarkerBytes || !Tag(marker,0,prefix) || marker.back()!='\n') return false;
+    auto at=prefix.size();
+    for (const auto byte : digest) {
+        if (marker[at++]!=hex[byte>>4] || marker[at++]!=hex[byte&15]) return false;
+    }
+    return true;
+}
+
+bool ReadPackageGeometry(std::span<const unsigned char> file, std::vector<AtlasMaterial>& result,
+                         bool materialAddressing) {
     if (file.size()<64 || file.size()>MaxPackageGeometryBytes || !Tag(file,0,"karT")) return false;
     const unsigned articles = Load<unsigned>(file, 4) >> 5;
     const unsigned ancillary = Load<unsigned>(file, 8);
@@ -241,6 +254,16 @@ bool ReadPackageGeometry(std::span<const unsigned char> file, std::vector<AtlasM
                 auto& mesh=ready.emplace_back();
                 mesh.material=id;
                 mesh.cutout=layouts[id].cutout;
+                // ResolveMaterial verified the single texture and >=76 bytes.
+                // Legacy templates may contain zeros here without any intent
+                // to clamp; an unknown word invalidates only this pair.
+                if (materialAddressing) {
+                    const auto u=Load<unsigned>(materials[id],68), v=Load<unsigned>(materials[id],72);
+                    if (u<=1 && v<=1) {
+                        mesh.clampU=u==0;
+                        mesh.clampV=v==0;
+                    }
+                }
                 std::memcpy(mesh.texture,materials[id].data()+40,4);
             }
             auto& mesh=ready.back();
