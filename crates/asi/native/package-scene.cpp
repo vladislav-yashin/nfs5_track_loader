@@ -37,7 +37,7 @@ Part ReadPart(Bytes bytes, unsigned at) {
 }
 
 struct VertexKey {
-    std::array<unsigned, 5> words;
+    std::array<unsigned, 6> words;
     bool operator==(const VertexKey&) const = default;
 };
 struct VertexHash {
@@ -128,16 +128,14 @@ bool ResolveMaterial(Bytes material, const std::array<Bytes,2>& methods, Layout&
 }
 
 struct Primitive {
-    Bytes positions, uvs, indices;
+    Bytes positions, uvs, indices, diffuse;
     unsigned article, draw, descriptor, corners;
 };
 }
 
-bool MatchesSamplerMarker(std::span<const unsigned char> marker, const std::array<unsigned char,32>& digest) {
-    constexpr std::string_view prefix="NFS5-CRP-SAMPLERS-1 ";
+static bool MatchesDigestMarker(std::span<const unsigned char> marker, const std::array<unsigned char,32>& digest, std::string_view prefix) {
     constexpr char hex[]="0123456789abcdef";
-    static_assert(prefix.size()+64+1==SamplerMarkerBytes);
-    if (marker.size()!=SamplerMarkerBytes || !Tag(marker,0,prefix) || marker.back()!='\n') return false;
+    if (marker.size()!=prefix.size()+64+1 || !Tag(marker,0,prefix) || marker.back()!='\n') return false;
     auto at=prefix.size();
     for (const auto byte : digest) {
         if (marker[at++]!=hex[byte>>4] || marker[at++]!=hex[byte&15]) return false;
@@ -145,8 +143,16 @@ bool MatchesSamplerMarker(std::span<const unsigned char> marker, const std::arra
     return true;
 }
 
+bool MatchesSamplerMarker(std::span<const unsigned char> marker, const std::array<unsigned char,32>& digest) {
+    return MatchesDigestMarker(marker,digest,"NFS5-CRP-SAMPLERS-1 ");
+}
+
+bool MatchesDiffuseMarker(std::span<const unsigned char> marker, const std::array<unsigned char,32>& digest) {
+    return MatchesDigestMarker(marker,digest,"NFS5-CRP-DIFFUSE-1 ");
+}
+
 bool ReadPackageGeometry(std::span<const unsigned char> file, std::vector<AtlasMaterial>& result,
-                         bool materialAddressing) {
+                         bool materialAddressing, bool bakedDiffuse) {
     if (file.size()<64 || file.size()>MaxPackageGeometryBytes || !Tag(file,0,"karT")) return false;
     const unsigned articles = Load<unsigned>(file, 4) >> 5;
     const unsigned ancillary = Load<unsigned>(file, 8);
@@ -232,10 +238,15 @@ bool ReadPackageGeometry(std::span<const unsigned char> file, std::vector<AtlasM
                     first>pools[k].size() || size>pools[k].size()-first) return false;
                 slices[k]=pools[k].subspan(first,size);
             }
-            if (!layout.cutout && (slices[0].size()!=4*corners ||
-                !std::all_of(slices[0].begin(),slices[0].end(),[](auto color){return color==255;}))) return false;
+            if (!layout.cutout) {
+                if (slices[0].size()!=4*corners) return false;
+                for (unsigned k=0;k<corners;++k) {
+                    const unsigned argb=Load<unsigned>(slices[0],4*k);
+                    if (bakedDiffuse ? (argb >> 24)!=255 : argb!=0xffffffffu) return false;
+                }
+            }
             if (++totalRanges>120000 || (totalCorners+=corners)>12000000) return false;
-            groups[id].push_back({slices[2],slices[1],data.subspan(indexBase),i,draw++,part.at,corners});
+            groups[id].push_back({slices[2],slices[1],data.subspan(indexBase),slices[0],i,draw++,part.at,corners});
         }
     }
     if (!totalRanges) return false;
@@ -284,10 +295,14 @@ bool ReadPackageGeometry(std::span<const unsigned char> file, std::vector<AtlasM
                 if (!std::isfinite(vertex.m_Uv[0]) || !std::isfinite(vertex.m_Uv[1])) return false;
                 VertexKey key{};
                 std::memcpy(key.words.data(),&vertex,sizeof vertex);
+                const unsigned argb=primitive.diffuse.empty() ? 0xffffffffu : Load<unsigned>(primitive.diffuse,4*k);
+                const unsigned rgba=(argb & 0xff00ff00u) | ((argb & 255u)<<16) | ((argb>>16)&255u);
+                key.words[5]=rgba;
                 const auto [entry,inserted]=lookup.try_emplace(key,mesh.vertices.size());
                 if (inserted) {
                     if (entry->second>65535 || ++totalVertices>2000000) return false;
                     mesh.vertices.push_back(vertex);
+                    if (bakedDiffuse) mesh.diffuse.push_back(rgba);
                 }
                 mesh.indices.push_back(static_cast<std::uint16_t>(entry->second));
             }

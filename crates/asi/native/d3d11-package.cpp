@@ -20,19 +20,33 @@ cbuffer Projection : register(b0) {
 };
 Texture2D tile : register(t0);
 SamplerState filtering : register(s0);
-struct ToPixel { float4 position : SV_Position; float2 uv : TEXCOORD0; };
-ToPixel vs(float3 worldPosition : POSITION, float2 uv : TEXCOORD0) {
+struct ToPixel { float4 position : SV_Position; float2 uv : TEXCOORD0;
+#ifdef BAKED_DIFFUSE
+    float3 diffuse : COLOR0;
+#endif
+};
+ToPixel vs(float3 worldPosition : POSITION, float2 uv : TEXCOORD0
+#ifdef BAKED_DIFFUSE
+    , float4 diffuse : COLOR0
+#endif
+) {
     float4 local = float4(worldPosition, 1);
     float x = dot(eyeX, local), y = dot(eyeY, local), z = dot(eyeZ, local);
     ToPixel result;
     result.position = float4(x * mapping.x + z * viewport.x,
         y * mapping.y + z * viewport.y, z * mapping.z + mapping.w, z);
     result.uv = uv;
+#ifdef BAKED_DIFFUSE
+    result.diffuse = diffuse.rgb;
+#endif
     return result;
 }
 float4 ps(ToPixel input) : SV_Target {
     float4 color = tile.Sample(filtering, input.uv);
     clip(color.a - (0.5 / 255.0));
+#ifdef BAKED_DIFFUSE
+    color.rgb *= input.diffuse;
+#endif
     return color;
 }
 float4 psCutout(ToPixel input) : SV_Target {
@@ -42,6 +56,9 @@ float4 psCutout(ToPixel input) : SV_Target {
     return color;
 }
 )";
+
+struct PackageVertex { dx11z::WorldAtlasVertex base; std::uint32_t rgba; };
+static_assert(sizeof(PackageVertex)==24);
 
 struct Texture {
     ComPtr<ID3D11ShaderResourceView> tile;
@@ -223,7 +240,7 @@ struct D3DScene {
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11BlendState> blend;
     layered::Pass layers;
-    bool layerNoted[2]{}, layerFailed{};
+    bool layerNoted[2]{}, layerFailed{}, bakedDiffuse{};
     std::array<ComPtr<ID3D11RasterizerState>,3> raster;
     ComPtr<ID3D11Buffer> constants, selectedIndices;
     std::vector<Mesh> meshes;
@@ -241,6 +258,7 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
     }
     auto scene=std::make_shared<D3DScene>();
     scene->device=device;
+    scene->bakedDiffuse=std::any_of(atlas.begin(),atlas.end(),[](const auto& group){return !group.diffuse.empty();});
     if (TraceFramePerformance()) {
         for (auto& sample:scene->timings) sample.Create(device);
         ComPtr<IDXGIDevice> dxgi;
@@ -283,33 +301,44 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
         mesh.order=group.indices;
         mesh.ranges=group.ranges;
         mesh.selected.reserve(mesh.ranges.size());
-        if (!Immutable(device,D3D11_BIND_VERTEX_BUFFER,group.vertices.data(),
-                group.vertices.size()*sizeof(group.vertices.front()),mesh.vertices.GetAddressOf()) ||
-            !Immutable(device,D3D11_BIND_INDEX_BUFFER,group.indices.data(),
+        if (scene->bakedDiffuse) {
+            if (group.diffuse.size()!=group.vertices.size()) return {};
+            std::vector<PackageVertex> vertices;
+            vertices.reserve(group.vertices.size());
+            for (std::size_t i=0;i<group.vertices.size();++i)
+                vertices.push_back({group.vertices[i],group.diffuse[i]});
+            if (!Immutable(device,D3D11_BIND_VERTEX_BUFFER,vertices.data(),
+                    vertices.size()*sizeof(PackageVertex),mesh.vertices.GetAddressOf())) return {};
+        } else if (!Immutable(device,D3D11_BIND_VERTEX_BUFFER,group.vertices.data(),
+                    group.vertices.size()*sizeof(dx11z::WorldAtlasVertex),mesh.vertices.GetAddressOf())) return {};
+        if (!Immutable(device,D3D11_BIND_INDEX_BUFFER,group.indices.data(),
                 group.indices.size()*sizeof(group.indices.front()),mesh.indices.GetAddressOf())) return {};
         capacity+=group.indices.size();
     }
 
     ComPtr<ID3DBlob> vs, ps, errors;
     constexpr unsigned flags=D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    if (FAILED(D3DCompile(shader,sizeof shader,nullptr,nullptr,nullptr,"vs","vs_4_0",flags,0,vs.GetAddressOf(),errors.GetAddressOf())) ||
-        FAILED(D3DCompile(shader,sizeof shader,nullptr,nullptr,nullptr,"ps","ps_4_0",flags,0,ps.GetAddressOf(),errors.ReleaseAndGetAddressOf()))) {
+    const D3D_SHADER_MACRO colored[]={{"BAKED_DIFFUSE","1"},{nullptr,nullptr}};
+    const auto* defines=scene->bakedDiffuse?colored:nullptr;
+    if (FAILED(D3DCompile(shader,sizeof shader,nullptr,defines,nullptr,"vs","vs_4_0",flags,0,vs.GetAddressOf(),errors.GetAddressOf())) ||
+        FAILED(D3DCompile(shader,sizeof shader,nullptr,defines,nullptr,"ps","ps_4_0",flags,0,ps.GetAddressOf(),errors.ReleaseAndGetAddressOf()))) {
         if (errors) std::fputs(static_cast<const char*>(errors->GetBufferPointer()),stderr);
         return {};
     }
     if (FAILED(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,scene->vertex.GetAddressOf())) ||
         FAILED(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,scene->pixel.GetAddressOf()))) return {};
     if (std::any_of(atlas.begin(),atlas.end(),[](const auto& group){return group.cutout;})) {
-        if (FAILED(D3DCompile(shader,sizeof shader,nullptr,nullptr,nullptr,"psCutout","ps_4_0",flags,0,
+        if (FAILED(D3DCompile(shader,sizeof shader,nullptr,defines,nullptr,"psCutout","ps_4_0",flags,0,
             ps.ReleaseAndGetAddressOf(),errors.ReleaseAndGetAddressOf())) ||
             FAILED(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,
                 scene->cutout.GetAddressOf()))) return {};
     }
     const D3D11_INPUT_ELEMENT_DESC attributes[] = {
         {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,20,D3D11_INPUT_PER_VERTEX_DATA,0}
     };
-    if (FAILED(device->CreateInputLayout(attributes,2,vs->GetBufferPointer(),vs->GetBufferSize(),scene->layout.GetAddressOf())))
+    if (FAILED(device->CreateInputLayout(attributes,scene->bakedDiffuse?3:2,vs->GetBufferPointer(),vs->GetBufferSize(),scene->layout.GetAddressOf())))
         return {};
     for (unsigned i=0;i<scene->raster.size();++i) {
         D3D11_RASTERIZER_DESC desc{};
@@ -414,7 +443,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     ctx->VSSetConstantBuffers(0,1,scene.constants.GetAddressOf());
     ID3D11PixelShader* current=nullptr;
     ID3D11SamplerState* currentSampler=nullptr;
-    constexpr UINT stride=sizeof(dx11z::WorldAtlasVertex), offset=0;
+    const UINT stride=scene.bakedDiffuse?sizeof(PackageVertex):sizeof(dx11z::WorldAtlasVertex), offset=0;
     unsigned activeCull=cull;
     enum class Phase { Opaque, Legacy, Solid, Partial };
     auto draw=[&](Phase phase) {

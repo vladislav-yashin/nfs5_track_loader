@@ -166,6 +166,14 @@ int main() {
     reject(f.uv,0x7fc00000); // NaN
     reject(f.colors,0xff000000); // non-white diffuse is not a white default
 
+    auto shaded=f.bytes;
+    Put(shaded,f.colors,0xff122334);
+    assert(external::ReadPackageGeometry(shaded,atlas,false,true));
+    assert(atlas[0].diffuse.size()==atlas[0].vertices.size());
+    assert(atlas[0].diffuse.front()==0xff342312);
+    Put(shaded,f.colors,0x80122334);
+    assert(!external::ReadPackageGeometry(shaded,atlas,false,true));
+
     auto maskOnly=f.bytes;
     Put(maskOnly,24,5); // no Opaque primitive
     Put(maskOnly,112,0); // and no DF pool

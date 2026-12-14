@@ -20,6 +20,7 @@ struct AtlasMaterial {
     bool cutout{};
     bool clampU{}, clampV{}; // Default: legacy repeat on both axes.
     std::vector<dx11z::WorldAtlasVertex> vertices;
+    std::vector<std::uint32_t> diffuse; // Optional package-only RGBA; never changes the legacy atlas ABI.
     std::vector<std::uint16_t> indices;
     std::vector<AtlasRange> ranges;
 };

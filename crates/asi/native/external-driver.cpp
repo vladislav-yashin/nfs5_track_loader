@@ -283,10 +283,12 @@ void BeginPackageRendering() {
     if (!gamePackage) gamePackage = new PackageBinding;
 }
 namespace {
-bool HasSamplerMarker(const wchar_t* geometry, const Digest& digest) {
+template<std::size_t MarkerBytes>
+bool HasDigestMarker(const wchar_t* geometry, const Digest& digest, const wchar_t* extension,
+                     bool (*matches)(std::span<const unsigned char>, const Digest&)) {
     // Opt in once during asynchronous preparation. The marker contains no
     // paths and is never needed for package discovery or acceleration.
-    const std::wstring path=std::wstring(geometry)+L".samplers";
+    const std::wstring path=std::wstring(geometry)+extension;
     const auto raw=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
                                nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if (raw==INVALID_HANDLE_VALUE) return false;
@@ -294,11 +296,11 @@ bool HasSamplerMarker(const wchar_t* geometry, const Digest& digest) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (GetFileType(raw)!=FILE_TYPE_DISK || !GetFileInformationByHandle(raw,&info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
-        info.nFileSizeHigh!=0 || info.nFileSizeLow!=SamplerMarkerBytes) return false;
-    std::array<unsigned char,SamplerMarkerBytes> marker{};
+        info.nFileSizeHigh!=0 || info.nFileSizeLow!=MarkerBytes) return false;
+    std::array<unsigned char,MarkerBytes> marker{};
     DWORD count=0;
     return ReadFile(raw,marker.data(),static_cast<DWORD>(marker.size()),&count,nullptr) &&
-        count==marker.size() && MatchesSamplerMarker(marker,digest);
+        count==marker.size() && matches(marker,digest);
 }
 
 bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
@@ -320,8 +322,10 @@ bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
     std::memcpy(loaded.header.data(),bytes,loaded.header.size());
     Sha256 hash;
     if (!hash.Add(bytes,loaded.size) || !hash.Finish(loaded.digest)) return false;
-    const bool materialAddressing=HasSamplerMarker(path,loaded.digest);
-    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry,materialAddressing) &&
+    const bool materialAddressing=HasDigestMarker<SamplerMarkerBytes>(path,loaded.digest,L".samplers",MatchesSamplerMarker);
+    constexpr std::size_t diffuseMarkerBytes=sizeof("NFS5-CRP-DIFFUSE-1 ")-1+64+1;
+    const bool bakedDiffuse=HasDigestMarker<diffuseMarkerBytes>(path,loaded.digest,L".diffuse",MatchesDiffuseMarker);
+    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry,materialAddressing,bakedDiffuse) &&
         BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.size);
 }
 PreparedPackage Prepare(PackagePaths paths, ComPtr<ID3D11Device> device) {
