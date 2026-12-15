@@ -42,6 +42,7 @@ pub struct Config {
     pub stock_vertex_before_append: bool,
     /// Samples wall time in the unmodified renderer paths without the detailed gather trace.
     pub native_mesh_profile: bool,
+    pub render_diagnostics: bool,
     /// Compare a bounded sample of native queue writes without replacing them.
     pub native_append_shadow: bool,
     /// Opt in to the experimentally verified native queue fast path.
@@ -68,6 +69,7 @@ impl Default for Config {
             stock_vertex_preview: false,
             stock_vertex_before_append: false,
             native_mesh_profile: false,
+            render_diagnostics: false,
             native_append_shadow: false,
             native_append_fast: false,
             native_append_ab: false,
@@ -157,6 +159,11 @@ impl Config {
                         config.stock_vertex_before_append = enabled;
                     }
                 }
+                "renderdiagnostics" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        config.render_diagnostics = enabled;
+                    }
+                }
                 "nativemeshprofile" => {
                     if let Some(enabled) = parse_bool(value) {
                         config.native_mesh_profile = enabled;
@@ -216,6 +223,9 @@ mod tests {
         assert_eq!(config.renderer_plugin, DEFAULT_PLUGIN);
         assert!(!config.pre_gather_trace);
         assert!(!config.native_mesh_profile);
+        assert!(!config.render_diagnostics);
+        assert!(Config::parse("RenderDiagnostics=1").render_diagnostics);
+        assert!(!Config::parse("RenderDiagnostics=0").render_diagnostics);
         assert!(!config.native_append_shadow);
         assert!(Config::parse("NativeAppendShadow = on").native_append_shadow);
         assert!(Config::parse("NativeMeshProfile = on").native_mesh_profile);

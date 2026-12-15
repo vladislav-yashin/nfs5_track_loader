@@ -26,16 +26,32 @@ pub fn install(config: &Config, verified: bool, file_layer: bool) {
     #[cfg(target_env = "gnu")]
     {
         unsafe extern "C" {
-            fn InstallPackageRenderer() -> i32;
+            fn InstallPackageRenderer(diagnostics: i32, status: extern "C" fn(i32)) -> i32;
         }
         // Called once from InitializeASI, after the file layer owns the package paths.
-        if unsafe { InstallPackageRenderer() } == 1 {
+        if unsafe { InstallPackageRenderer(i32::from(config.render_diagnostics), report_status) }
+            == 1
+        {
             ARMED.store(true, std::sync::atomic::Ordering::Release);
             crate::log::info("integrated package renderer armed");
             return;
         }
     }
     crate::log::warn("package renderer unavailable, retaining native rendering");
+}
+
+#[cfg(all(target_arch = "x86", target_env = "gnu"))]
+extern "C" fn report_status(status: i32) {
+    match status {
+        1 => crate::log::warn(
+            "package renderer failed during submission; restored native track rendering",
+        ),
+        2 => crate::log::warn("package geometry or textures rejected; using native rendering"),
+        3 => crate::log::info(
+            "package not supported by accelerated renderer; using native rendering",
+        ),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

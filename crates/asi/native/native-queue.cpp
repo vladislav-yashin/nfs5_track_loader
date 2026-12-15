@@ -50,7 +50,7 @@ void BeginNativeQueue(){
         nativeFastHits=0;
         if(observeQueue){
             sample={};
-            QueryPerformanceCounter(&beginTick);
+            if(tickToMs>0)QueryPerformanceCounter(&beginTick);
             if(lastTick.QuadPart)sample.framePeriodMs=(beginTick.QuadPart-lastTick.QuadPart)*tickToMs;
             lastTick=beginTick;
         }
@@ -66,7 +66,7 @@ void EndNativeQueue(){
         sample.crp[0]+=nativeFastHits;
         sample.skipped+=nativeFastHits;
         LARGE_INTEGER end{};
-        QueryPerformanceCounter(&end);
+        if(tickToMs>0)QueryPerformanceCounter(&end);
         sample.queueMs=(end.QuadPart-beginTick.QuadPart)*tickToMs;
         observeQueue(sample);
     }
@@ -97,7 +97,7 @@ void ArmStaticSkip(std::uintptr_t base,unsigned bytes,const std::vector<std::uin
     nativeFastTeb.store(reinterpret_cast<std::uintptr_t>(NtCurrentTeb()),std::memory_order_release);
 }
 
-bool InstallNativeQueue(unsigned char* exe,ResolveNativeDraw resolver,NativeQueueObserver observer,SkipNativeDraw skip){
+bool InstallNativeQueue(unsigned char* exe,ResolveNativeDraw resolver,NativeQueueObserver observer,SkipNativeDraw skip,bool timing){
     if(reinterpret_cast<std::uintptr_t>(exe)!=gameBase||!resolver||resolveDraw||
        !IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE))return false;
 
@@ -155,11 +155,13 @@ bool InstallNativeQueue(unsigned char* exe,ResolveNativeDraw resolver,NativeQueu
     if(!written)return false;
     resolveDraw=resolver;
     skipDraw=skip;
-    if(observer){
+    // Package polling requires observation even when diagnostics are disabled.
+    observeQueue=observer;
+    if(observer&&timing){
         LARGE_INTEGER frequency{};
         if(QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0){
             tickToMs=1000.0/frequency.QuadPart;
-            observeQueue=observer;
+            // Observation remains active independently of timing.
         }
     }
     return true;

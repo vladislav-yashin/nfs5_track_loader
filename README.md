@@ -111,3 +111,7 @@ The loader requests 28 MiB on the verified executable before the arena exists.
 It does not replace or modify Porsche.exe on disk. The default is off; set the
 option back to 0 and restart to restore stock behavior. This is separate from
 the accelerated renderer's texture budget.
+
+### Render diagnostics
+
+Detailed renderer profiling is off by default. Set `RenderDiagnostics = 1` in the loader INI and restart the game to collect per-process renderer traces. It does not enable or disable acceleration. With profiling off, package rejection and fallback still appear in the normal loader log according to LogLevel.

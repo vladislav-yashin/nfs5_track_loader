@@ -27,4 +27,4 @@ using NativeQueueObserver = void(*)(const NativeQueueSample&);
 using SkipNativeDraw = bool(*)(const NativeDrawCall&,unsigned);
 // After successful composition only, for the remainder of this outer queue.
 void ArmStaticSkip(std::uintptr_t base,unsigned bytes,const std::vector<std::uint64_t>& membership);
-bool InstallNativeQueue(unsigned char*, ResolveNativeDraw, NativeQueueObserver, SkipNativeDraw);
+bool InstallNativeQueue(unsigned char*, ResolveNativeDraw, NativeQueueObserver, SkipNativeDraw, bool timing);

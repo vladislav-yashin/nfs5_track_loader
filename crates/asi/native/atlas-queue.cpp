@@ -34,6 +34,8 @@ bool Readable(const void* ptr,std::size_t size) {
     return start<=last && size<=last-start;
 }
 
+bool diagnostics=false;
+void (*reportStatus)(int)=nullptr;
 void AppendLine(const char* bytes,unsigned size) {
     wchar_t path[MAX_PATH]{};
     const DWORD length=GetModuleFileNameW(nullptr,path,MAX_PATH);
@@ -88,6 +90,7 @@ bool gpuMirror=true, mirrorKeyHeld=false;
 std::vector<std::uint64_t> staticMembership;
 
 void QueueLog(const char* event,unsigned a,unsigned b=0,unsigned c=0){
+    if(!diagnostics)return;
     char line[116];
     const int n=std::snprintf(line,sizeof(line),"%s %u %u %u\n",event,a,b,c);
     if(n>0&&static_cast<unsigned>(n)<sizeof(line))AppendLine(line,n);
@@ -566,6 +569,7 @@ bool SubmitMainView(const WorldCamera& camera){
     const int status=external::GpuTrack(&camera,selected,count);
     if(status<0){
         gpuDisabled=true;
+        if(reportStatus)reportStatus(1);
         QueueLog("Package renderer failed; restored native track",0);
     }
     gpuDrawn=status==1;
@@ -690,13 +694,13 @@ bool TryGpuTrack(const NativeDrawCall& call,unsigned pass){
 
 void RecordGpuSample(const NativeQueueSample& sample){
     const bool active=archiveBase&&!gpuDisabled;
-    if(active&&sample.crp[0]){
+    if(diagnostics&&active&&sample.crp[0]){
         if(measuredView==2){
             if(gpuDrawn)mirrorTiming.Add("GPU mirror queue scope",sample.queueMs);
             else nativeMirrorTiming.Add("Fallback/native mirror queue scope",sample.queueMs);
         }else if(gpuDrawn)mainTiming.Add("GPU main queue scope",sample.queueMs);
     }
-    if(archiveBase&&sample.crp[0]){
+    if(diagnostics&&archiveBase&&sample.crp[0]){
         if(measuredView==2){
             precedingMirrorMs+=sample.queueMs;
             precedingMirrorMode=gpuDrawn?(drewEarlyMirror?3u:2u):1u;
@@ -829,10 +833,12 @@ void RecordAtlasSample(const NativeQueueSample& sample){
             directory.clear();
             atlas.clear();
         }
+        if(atlasFailed&&reportStatus)reportStatus(2);
         QueueLog(atlasFailed?"Package geometry rejected":"Package geometry and textures ready",
             directory.size(),atlas.size());
         break;
     case external::PackageUpdate::Unsupported:
+        if(reportStatus)reportStatus(3);
         QueueLog("Package unsupported; using native rendering",0);
         break;
     }
@@ -863,13 +869,15 @@ bool VerifySites(unsigned char* exe) {
 }
 }
 
-extern "C" int InstallPackageRenderer() noexcept {
+extern "C" int InstallPackageRenderer(int diagnose,void (*status)(int)) noexcept {
     try {
         external::BeginPackageRendering();
         auto* exe = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
-        if (!VerifySites(exe) || !InstallNativeQueue(exe,ResolveAtlas,RecordAtlasSample,TryGpuTrack))
+        if (!VerifySites(exe) || !InstallNativeQueue(exe,ResolveAtlas,RecordAtlasSample,TryGpuTrack,diagnose!=0))
             return 0;
-        external::StartFrameDiagnostics(AppendLine);
+        diagnostics=diagnose!=0;
+        reportStatus=status;
+        if(diagnostics)external::StartFrameDiagnostics(AppendLine);
         QueueLog("Integrated package renderer ready",1);
         return 1;
     } catch (...) {
