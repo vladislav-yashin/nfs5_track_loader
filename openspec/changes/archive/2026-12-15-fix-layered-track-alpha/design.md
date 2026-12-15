@@ -46,10 +46,10 @@ own draw calls.
 - Two-camera integration and visible motion still require a real drive. A
   successful offline readback is not proof of in-game operation.
 
-### Remaining in-game validation
+### In-game acceptance
 
 The Nord Eifel trace on 2026-12-15 reported layered alpha submissions in
-both cameras. The combined build was driven with good reported performance.
-Leave task 2.4 open until moving foliage behind fences and native vehicles
-are explicitly checked in both views; submission counters do not establish
-visual correctness.
+both cameras. The combined build was driven with native cars present and
+good reported performance. On 2026-12-15 the driver explicitly confirmed
+that fence transparency looked correct in motion and in the rear-view
+mirror. Submission counts supplement the visual check, not replace it.

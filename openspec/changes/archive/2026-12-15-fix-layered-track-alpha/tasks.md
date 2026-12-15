@@ -9,4 +9,4 @@
 - [x] 2.1 Check hardware and software D3D11 readback across material orders, cutoffs, mip levels, winding, occlusion, selection and MSAA changes.
 - [x] 2.2 Compare a layered package and an Opaque-only package on one device, including a switch back and a scissored mirror.
 - [x] 2.3 Validate OpenSpec, host and x86 build checks, native tests and passive ASI discovery.
-- [ ] 2.4 Confirm visibility in motion on Enhanced, including mirror and native cars; verify both submission notes and performance.
+- [x] 2.4 Confirm visibility in motion on Enhanced, including mirror and native cars; verify both submission notes and performance.

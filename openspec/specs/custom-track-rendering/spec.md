@@ -142,3 +142,62 @@ affect the sampling of other packages.
 - **WHEN** a valid marker accompanies a material with an unknown address word
 - **THEN** that material uses repeat on both axes
 - **AND** valid pairs in the same package remain effective
+
+### Requirement: Large mixed-material custom circuits
+
+With acceleration enabled on a verified Enhanced DX11 installation the loader
+SHALL support eligible static custom circuits larger than 128 MiB, including
+mixed Opaque and FullAmbient circuit primitives, within documented resource
+budgets. It SHALL preserve the package's mapped geometry, independent UVs,
+texture cutouts and the existing per-view verification rules without requiring
+changes to packages or the driver.
+
+#### Scenario: Start a large mixed-material circuit
+
+- **WHEN** a supported package with both material methods is selected
+- **THEN** its validated static geometry can be accelerated in both verified views
+- **AND** masked pixels do not occlude the road, scenery or vehicles behind them
+
+#### Scenario: Unverifiable layout or inadequate resources
+
+- **WHEN** a package has invalid stream bindings, unsupported materials or exceeds the preparation budget
+- **THEN** the renderer leaves the package on the native path without submitting partial geometry
+
+#### Scenario: Switch back to a previously accelerated course
+
+- **WHEN** the player switches from a mixed circuit to an eligible Opaque-only circuit
+- **THEN** the original course and its textures render as before without geometry from the mixed circuit
+
+### Requirement: Visibility through layered translucent scenery
+
+For a compatible custom circuit with partially transparent FullAmbient
+textures the accelerated renderer SHALL preserve the visible contribution of
+background scenery through translucent foreground samples in each verified view.
+It SHALL retain solid occlusion, respect the selected draw set and leave
+Opaque-only packages on their existing rendering path.
+
+#### Scenario: A filtered foreground mesh overlaps foliage
+
+- **WHEN** a partially transparent mesh lies in front of visible foliage
+- **THEN** the foliage contributes through the mesh regardless of the order of the two materials
+- **AND** reverse windings for the same two-sided surface do not double its opacity
+
+#### Scenario: Opaque and cutout samples share a texture
+
+- **WHEN** a texture includes empty, translucent and fully solid regions
+- **THEN** a solid sample occludes more distant scenery
+- **AND** a rejected sample contributes neither colour nor depth
+- **AND** changing mip level does not make a surviving fractional sample a solid occluder
+
+#### Scenario: Independent mirror submission
+
+- **WHEN** the renderer receives a scoped mirror selection
+- **THEN** it combines only selected layers inside the mirror rectangle
+- **AND** existing nearer native depth continues to occlude them
+- **AND** the caller's graphics state is restored
+
+#### Scenario: Additional surfaces are unsupported
+
+- **WHEN** the required graphics capabilities or matching surfaces are unavailable
+- **THEN** the package renderer declines the submission before drawing to the destination
+- **AND** native rendering remains available
