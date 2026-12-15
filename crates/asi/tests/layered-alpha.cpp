@@ -3,6 +3,7 @@
 #include "layered-alpha.h"
 #include <wrl/client.h>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -109,8 +110,27 @@ struct Probe {
         ctx->ClearDepthStencilView(depthTarget.Get(),D3D11_CLEAR_DEPTH,z,0);
         const bool mirror=selection.size()!=0;
         const auto rect=mirror?window:whole;
+        // The game enters the bridge with its own colour, depth and raster state bound.
+        const D3D11_VIEWPORT stockViewport{1,2,16,19,.1f,.9f};
+        const D3D11_RECT stockScissor{2,3,14,18};
+        ctx->OMSetRenderTargets(1,target.GetAddressOf(),depthTarget.Get());
+        ctx->RSSetViewports(1,&stockViewport);
+        ctx->RSSetScissorRects(1,&stockScissor);
         Check(external::DrawPackage(scene,ctx,target.Get(),depthTarget.Get(),rect,view,
             size,size,size,size,mirror,mirror?selection.begin():nullptr,selection.size(),cull)==valid,"submission");
+        ComPtr<ID3D11RenderTargetView> restoredTarget;
+        ComPtr<ID3D11DepthStencilView> restoredDepth;
+        ctx->OMGetRenderTargets(1,restoredTarget.GetAddressOf(),restoredDepth.GetAddressOf());
+        Check(restoredTarget.Get()==target.Get() && restoredDepth.Get()==depthTarget.Get(),"stock OM state");
+        D3D11_VIEWPORT restoredViewport{};
+        D3D11_RECT restoredScissor{};
+        UINT viewCount=1,scissorCount=1;
+        ctx->RSGetViewports(&viewCount,&restoredViewport);
+        ctx->RSGetScissorRects(&scissorCount,&restoredScissor);
+        Check(viewCount==1 && scissorCount==1 &&
+            !std::memcmp(&restoredViewport,&stockViewport,sizeof stockViewport) &&
+            !std::memcmp(&restoredScissor,&stockScissor,sizeof stockScissor),"stock raster state");
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
         if (resolved) ctx->ResolveSubresource(resolved.Get(),0,color.Get(),0,DXGI_FORMAT_B8G8R8A8_UNORM);
         ctx->CopyResource(staging.Get(),resolved?resolved.Get():color.Get());
         D3D11_MAPPED_SUBRESOURCE map{};

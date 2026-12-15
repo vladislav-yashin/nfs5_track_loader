@@ -234,6 +234,7 @@ struct Timestamp {
 
 struct D3DScene {
     ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> recorder;
     ComPtr<ID3D11VertexShader> vertex;
     ComPtr<ID3D11PixelShader> pixel, cutout;
     ComPtr<ID3D11InputLayout> layout;
@@ -367,9 +368,10 @@ std::shared_ptr<D3DScene> UploadPackage(ID3D11Device* device, const std::vector<
     return scene;
 }
 
-bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,ID3D11DepthStencilView* depth,
+static bool RecordPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,ID3D11DepthStencilView* depth,
     const D3D11_RECT& rect,const dx11z::WorldCamera& camera,unsigned logicalW,unsigned logicalH,
-    unsigned w,unsigned h,bool mirror,const unsigned* selected,unsigned count,unsigned cull) {
+    unsigned w,unsigned h,const unsigned* selected,unsigned count,unsigned cull,
+    bool diagnose,std::int64_t& preparation,std::int64_t& mapping) {
     ComPtr<ID3D11Device> device;
     ctx->GetDevice(device.GetAddressOf());
     if (device.Get()!=scene.device.Get() || !logicalW || !logicalH || !cull || cull>3) return false;
@@ -386,9 +388,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     if (!std::all_of(projection.mapping,projection.mapping+4,[](float v){return std::isfinite(v);}) ||
         !std::isfinite(projection.viewport[0]) || !std::isfinite(projection.viewport[1]) ||
         projection.mapping[2]<=0 || projection.mapping[3]>=0) return false;
-    const bool diagnose=TraceFramePerformance();
     const auto selectionStart=diagnose?FrameTick():0;
-    std::int64_t mappingTime=0;
     D3D11_MAPPED_SUBRESOURCE map{};
     if (selected) {
         for (auto& mesh : scene.meshes) mesh.selected.clear();
@@ -399,7 +399,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
         }
         const auto mapStart=diagnose?FrameTick():0;
         const auto result=ctx->Map(scene.selectedIndices.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map);
-        if (diagnose) mappingTime+=FrameTick()-mapStart;
+        if (diagnose) mapping+=FrameTick()-mapStart;
         if (FAILED(result)) return false;
         auto* output=static_cast<std::uint16_t*>(map.pData);
         unsigned cursor=0;
@@ -416,7 +416,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
     }
     const auto mapStart=diagnose?FrameTick():0;
     const auto result=ctx->Map(scene.constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map);
-    if (diagnose) mappingTime+=FrameTick()-mapStart;
+    if (diagnose) mapping+=FrameTick()-mapStart;
     if (FAILED(result)) return false;
     std::memcpy(map.pData,&projection,sizeof projection);
     ctx->Unmap(scene.constants.Get(),0);
@@ -427,10 +427,7 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
         scene.layerFailed=true;
         return false;
     }
-    const auto preparationEnd=diagnose?FrameTick():0;
-    auto& timing=scene.timings[mirror];
-    const bool sampled=diagnose && timing.Begin(ctx,scene.adapter.Get(),mirror);
-    const auto issueStart=diagnose?FrameTick():0;
+    if (diagnose) preparation=FrameTick()-selectionStart-mapping;
     const D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};
     ctx->RSSetViewports(1,&viewport);
     ctx->RSSetScissorRects(1,&rect);
@@ -481,20 +478,50 @@ bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* ctx,ID3D11RenderTargetView
         scene.layers.Begin(ctx,depth);
         draw(Phase::Partial);
         scene.layers.Resolve(ctx,target,scene.blend.Get(),scene.raster[0].Get());
-        if (diagnose && !scene.layerNoted[mirror]) {
-            scene.layerNoted[mirror]=true;
-            FrameDiagnosticsNote(mirror ? "Layered alpha: mirror WBOIT submitted.\n" :
-                                          "Layered alpha: main WBOIT submitted.\n");
-        }
     } else {
         ctx->OMSetBlendState(scene.blend.Get(),nullptr,~0u);
         draw(Phase::Legacy);
     }
+    return true;
+}
+
+bool DrawPackage(D3DScene& scene,ID3D11DeviceContext* immediate,ID3D11RenderTargetView* target,
+    ID3D11DepthStencilView* depth,const D3D11_RECT& rect,const dx11z::WorldCamera& camera,
+    unsigned logicalW,unsigned logicalH,unsigned w,unsigned h,bool mirror,
+    const unsigned* selected,unsigned count,unsigned cull) {
+    if (immediate->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+    ComPtr<ID3D11Device> device;
+    immediate->GetDevice(device.GetAddressOf());
+    if (device.Get()!=scene.device.Get()) return false;
+    if (!scene.recorder && FAILED(device->CreateDeferredContext(0,scene.recorder.GetAddressOf())))
+        return false;
+
+    const bool diagnose=TraceFramePerformance();
+    const auto started=diagnose?FrameTick():0;
+    std::int64_t preparation=0,mapping=0;
+    const bool recorded=RecordPackage(scene,scene.recorder.Get(),target,depth,rect,camera,
+        logicalW,logicalH,w,h,selected,count,cull,diagnose,preparation,mapping);
+    // Finish even on preflight failure: recording may contain discarded maps.
+    // If finishing fails, drop the entire recorder rather than carrying commands over.
+    ComPtr<ID3D11CommandList> list;
+    if (FAILED(scene.recorder->FinishCommandList(FALSE,list.GetAddressOf())) || !list) {
+        scene.recorder.Reset();
+        return false;
+    }
+    if (!recorded) return false;
+    auto& timing=scene.timings[mirror];
+    const bool sampled=diagnose && timing.Begin(immediate,scene.adapter.Get(),mirror);
+    immediate->ExecuteCommandList(list.Get(),TRUE);
     if (diagnose) {
         const auto end=FrameTick();
-        if (sampled) timing.End(ctx);
-        TracePackageDraw(mirror,FrameMillis(preparationEnd-selectionStart-mappingTime),
-            FrameMillis(mappingTime),FrameMillis(end-issueStart));
+        if (sampled) timing.End(immediate);
+        if (scene.layers.solid && !scene.layerNoted[mirror]) {
+            scene.layerNoted[mirror]=true;
+            FrameDiagnosticsNote(mirror ? "Layered alpha: mirror WBOIT submitted.\n" :
+                                          "Layered alpha: main WBOIT submitted.\n");
+        }
+        TracePackageDraw(mirror,FrameMillis(preparation),FrameMillis(mapping),
+            FrameMillis(end-started-preparation-mapping));
     }
     return true;
 }

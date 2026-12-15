@@ -187,20 +187,6 @@ bool Live(Frame& f) {
         && Read(f.owner+0x89e0,f.clip) && f.w<=16384 && f.h<=16384 && f.view();
 }
 
-// The bridge deliberately only executes on the driver's immediate context
-// with its own colour and depth currently bound. Restore all stock state
-// rather than relying on private InvalidatePipeline flags.
-struct ContextState {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3DDeviceContextState> blank;
-};
-ContextState state;
-struct Restore {
-    ID3D11DeviceContext1* context;
-    ComPtr<ID3DDeviceContextState> previous;
-    ~Restore() { if (previous) context->SwapDeviceContextState(previous.Get(),nullptr); }
-};
-
 bool GetSurface(ID3D11View* view, D3D11_TEXTURE2D_DESC& desc) {
     ComPtr<ID3D11Resource> res;
     view->GetResource(res.GetAddressOf());
@@ -362,7 +348,6 @@ PackageUpdate PollPackageForDevice(ID3D11Device* supplied, std::vector<AtlasMate
     if (!SameSelection(binding.selected,selected) || binding.device.Get()!=device.Get()) {
         const bool active=binding.active.gpu!=nullptr;
         binding.active={};
-        state={};
         binding.selected=selected;
         binding.device=device;
         binding.requested=false;
@@ -418,20 +403,6 @@ int DrawWithPreservedState(ID3D11Device* device,ID3D11DeviceContext* context,
         || !width || !height || !samples || clip.left<0 || clip.top<0 || clip.right<=clip.left
         || clip.bottom<=clip.top || UINT(clip.right)>width || UINT(clip.bottom)>height) return 0;
     if (failure) *failure = SubmitFailure::Context;
-    ComPtr<ID3D11DeviceContext1> immediate;
-    if (FAILED(context->QueryInterface(IID_PPV_ARGS(immediate.GetAddressOf())))) return 0;
-    if (!state.blank || state.device.Get()!=device) {
-        ComPtr<ID3D11Device1> extended;
-        if (FAILED(device->QueryInterface(IID_PPV_ARGS(extended.GetAddressOf())))) return 0;
-        D3D_FEATURE_LEVEL level=device->GetFeatureLevel();
-        ContextState ready{};
-        if (FAILED(extended->CreateDeviceContextState(0,&level,1,D3D11_SDK_VERSION,
-           __uuidof(ID3D11Device),nullptr,ready.blank.GetAddressOf()))) return 0;
-        ready.device=device;
-        state=std::move(ready);
-    }
-    Restore restore{immediate.Get(),{}};
-    immediate->SwapDeviceContextState(state.blank.Get(),restore.previous.GetAddressOf());
     if (!LoaderSelectionMatches()) return 0;
     const bool drawn=DrawPackage(*gamePackage->active.gpu,context,target,depth,clip,*camera,
         logicalW,logicalH,width,height,mirror,selected,count,cull);
