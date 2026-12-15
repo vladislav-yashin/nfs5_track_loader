@@ -45,3 +45,11 @@ own draw calls.
   translucent layer without a separate integration point.
 - Two-camera integration and visible motion still require a real drive. A
   successful offline readback is not proof of in-game operation.
+
+### Remaining in-game validation
+
+The Nord Eifel trace on 2026-12-15 reported layered alpha submissions in
+both cameras. The combined build was driven with good reported performance.
+Leave task 2.4 open until moving foliage behind fences and native vehicles
+are explicitly checked in both views; submission counters do not establish
+visual correctness.

@@ -69,3 +69,11 @@ a measured FPS comparison or a full gameplay acceptance matrix.
 
 Keep live validation open until the remaining camera, repeat-switch and
 native-fallback checks have been completed with the release candidate.
+
+### Remaining in-game validation
+
+The integrated Nord Eifel build was driven successfully and a subsequent
+Brands Hatch launch worked in the same game session. The Nord trace
+on 2026-12-15 confirms main and mirror GPU submissions. This adds coverage
+for the accelerated path but not a deliberately selected native fallback on
+the same release and profile. Leave task 2.3 open for that check.

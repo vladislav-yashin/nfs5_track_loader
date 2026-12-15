@@ -28,3 +28,14 @@ Synthetic marker, parser and D3D11 fixtures cover malformed input, old
 packages, mixed axes and a shared texture. Authorised offline views cover
 near/far asphalt and grass, comparing identical geometry and texture data.
 The player retains final acceptance of motion and live frame rate.
+
+### Enhanced driving acceptance
+
+On 2026-12-14 the driver confirmed the distance-dependent roadside seam was
+gone on the staged addressing build. The combined Nord Eifel package retained
+the same opt-in marker and still showed no seam or white edge in the later
+live drive. With the marker present and the integrated loader, the 2026-12-15
+run recorded both primary and verified rear-view mirror submissions. The
+driver reported good performance; the queue log had a median of window
+medians of 6.62 ms. This is a render-request interval, not displayed FPS
+or a sampler on/off benchmark.

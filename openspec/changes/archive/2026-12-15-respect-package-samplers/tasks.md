@@ -10,4 +10,4 @@
 - [x] 2.2 Verify synthetic WARP and hardware views plus authorised captures.
 - [x] 2.3 Document final-byte marker emission and package staging.
 - [x] 2.4 Run strict specification validation, project checks and passive smoke.
-- [ ] 2.5 Have a driver verify motion, mirrors and smoothness after staging.
+- [x] 2.5 Have a driver verify motion, mirrors and smoothness after staging (Nord Eifel, 2026-12-14/15; see design).
