@@ -69,3 +69,12 @@ a measured FPS comparison or a full gameplay acceptance matrix.
 
 Keep live validation open until the remaining camera, repeat-switch and
 native-fallback checks have been completed with the release candidate.
+
+### Integrated Enhanced acceptance
+
+The integrated build ran Nord Eifel and then Brands Hatch in one game
+session. The Nord trace on 2026-12-15 confirms main and mirror GPU
+submissions, and the driver reported good performance. On 2026-12-15 the
+driver also confirmed an earlier successful check of the native renderer
+with acceleration disabled. That report does not measure
+the cost of fallback or identify the exact disabled-run build.

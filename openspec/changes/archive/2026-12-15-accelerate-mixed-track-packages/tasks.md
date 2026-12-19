@@ -9,5 +9,5 @@
 
 - [x] 2.1 Add native parser regressions for valid mixed scenes and invalid bindings.
 - [x] 2.2 Verify the 32-bit build, passive smoke checks and offscreen package rebinds.
-- [ ] 2.3 Validate in Enhanced with an existing profile, both cameras, multiple tracks, native fallback and player feedback on driving performance.
+- [x] 2.3 Validate in Enhanced with an existing profile, both cameras, multiple tracks, native fallback and player feedback on driving performance.
 - [x] 2.4 Check x86 state preservation, skip accounting, native fallback and synthetic dispatch costs.
