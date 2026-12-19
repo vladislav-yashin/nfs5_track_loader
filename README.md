@@ -115,3 +115,9 @@ the accelerated renderer's texture budget.
 ### Render diagnostics
 
 Detailed renderer profiling is off by default. Set `RenderDiagnostics = 1` in the loader INI and restart the game to collect per-process renderer traces. It does not enable or disable acceleration. With profiling off, package rejection and fallback still appear in the normal loader log according to LogLevel.
+
+## License
+
+NFS5 Track Loader is licensed under the [GNU General Public License, version 3 only](LICENSE)
+(`GPL-3.0-only`). Third-party components retain their respective licenses and notices.
+See [renderer provenance](docs/renderer-provenance.md) for the integrated renderer.
