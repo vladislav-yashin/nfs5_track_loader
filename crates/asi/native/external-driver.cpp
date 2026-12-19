@@ -187,20 +187,6 @@ bool Live(Frame& f) {
         && Read(f.owner+0x89e0,f.clip) && f.w<=16384 && f.h<=16384 && f.view();
 }
 
-// The bridge deliberately only executes on the driver's immediate context
-// with its own colour and depth currently bound. Restore all stock state
-// rather than relying on private InvalidatePipeline flags.
-struct ContextState {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3DDeviceContextState> blank;
-};
-ContextState state;
-struct Restore {
-    ID3D11DeviceContext1* context;
-    ComPtr<ID3DDeviceContextState> previous;
-    ~Restore() { if (previous) context->SwapDeviceContextState(previous.Get(),nullptr); }
-};
-
 bool GetSurface(ID3D11View* view, D3D11_TEXTURE2D_DESC& desc) {
     ComPtr<ID3D11Resource> res;
     view->GetResource(res.GetAddressOf());
@@ -283,6 +269,26 @@ void BeginPackageRendering() {
     if (!gamePackage) gamePackage = new PackageBinding;
 }
 namespace {
+template<std::size_t MarkerBytes>
+bool HasDigestMarker(const wchar_t* geometry, const Digest& digest, const wchar_t* extension,
+                     bool (*matches)(std::span<const unsigned char>, const Digest&)) {
+    // Opt in once during asynchronous preparation. The marker contains no
+    // paths and is never needed for package discovery or acceleration.
+    const std::wstring path=std::wstring(geometry)+extension;
+    const auto raw=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                               nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (raw==INVALID_HANDLE_VALUE) return false;
+    std::unique_ptr<void,decltype(&CloseHandle)> input(raw,CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(raw)!=FILE_TYPE_DISK || !GetFileInformationByHandle(raw,&info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        info.nFileSizeHigh!=0 || info.nFileSizeLow!=MarkerBytes) return false;
+    std::array<unsigned char,MarkerBytes> marker{};
+    DWORD count=0;
+    return ReadFile(raw,marker.data(),static_cast<DWORD>(marker.size()),&count,nullptr) &&
+        count==marker.size() && matches(marker,digest);
+}
+
 bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
     using Handle=std::unique_ptr<void,decltype(&CloseHandle)>;
     const auto raw=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
@@ -301,9 +307,12 @@ bool PrepareGeometry(PreparedPackage& loaded,const wchar_t* path) {
     const auto bytes=static_cast<const unsigned char*>(view.get());
     std::memcpy(loaded.header.data(),bytes,loaded.header.size());
     Sha256 hash;
-    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry) &&
-        BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.size) &&
-        hash.Add(bytes,loaded.size) && hash.Finish(loaded.digest);
+    if (!hash.Add(bytes,loaded.size) || !hash.Finish(loaded.digest)) return false;
+    const bool materialAddressing=HasDigestMarker<SamplerMarkerBytes>(path,loaded.digest,L".samplers",MatchesSamplerMarker);
+    constexpr std::size_t diffuseMarkerBytes=sizeof("NFS5-CRP-DIFFUSE-1 ")-1+64+1;
+    const bool bakedDiffuse=HasDigestMarker<diffuseMarkerBytes>(path,loaded.digest,L".diffuse",MatchesDiffuseMarker);
+    return ReadPackageGeometry({bytes,loaded.size},loaded.geometry,materialAddressing,bakedDiffuse) &&
+        BuildAtlasDirectory(loaded.geometry,loaded.addresses,loaded.size);
 }
 PreparedPackage Prepare(PackagePaths paths, ComPtr<ID3D11Device> device) {
     PreparedPackage loaded;
@@ -339,7 +348,6 @@ PackageUpdate PollPackageForDevice(ID3D11Device* supplied, std::vector<AtlasMate
     if (!SameSelection(binding.selected,selected) || binding.device.Get()!=device.Get()) {
         const bool active=binding.active.gpu!=nullptr;
         binding.active={};
-        state={};
         binding.selected=selected;
         binding.device=device;
         binding.requested=false;
@@ -395,20 +403,6 @@ int DrawWithPreservedState(ID3D11Device* device,ID3D11DeviceContext* context,
         || !width || !height || !samples || clip.left<0 || clip.top<0 || clip.right<=clip.left
         || clip.bottom<=clip.top || UINT(clip.right)>width || UINT(clip.bottom)>height) return 0;
     if (failure) *failure = SubmitFailure::Context;
-    ComPtr<ID3D11DeviceContext1> immediate;
-    if (FAILED(context->QueryInterface(IID_PPV_ARGS(immediate.GetAddressOf())))) return 0;
-    if (!state.blank || state.device.Get()!=device) {
-        ComPtr<ID3D11Device1> extended;
-        if (FAILED(device->QueryInterface(IID_PPV_ARGS(extended.GetAddressOf())))) return 0;
-        D3D_FEATURE_LEVEL level=device->GetFeatureLevel();
-        ContextState ready{};
-        if (FAILED(extended->CreateDeviceContextState(0,&level,1,D3D11_SDK_VERSION,
-           __uuidof(ID3D11Device),nullptr,ready.blank.GetAddressOf()))) return 0;
-        ready.device=device;
-        state=std::move(ready);
-    }
-    Restore restore{immediate.Get(),{}};
-    immediate->SwapDeviceContextState(state.blank.Get(),restore.previous.GetAddressOf());
     if (!LoaderSelectionMatches()) return 0;
     const bool drawn=DrawPackage(*gamePackage->active.gpu,context,target,depth,clip,*camera,
         logicalW,logicalH,width,height,mirror,selected,count,cull);

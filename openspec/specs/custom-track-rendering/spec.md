@@ -97,6 +97,52 @@ context, the selected package's geometry or the destination of a draw.
 - **WHEN** a supported alternate renderer is selected or the package opts out of acceleration
 - **THEN** the selected circuit uses game rendering and all installed circuits remain eligible for discovery
 
+### Requirement: Optional expanded native track arena
+
+The loader SHALL offer an opt-in 28 MiB native track arena on the verified executable. It SHALL retain the stock arena when disabled and SHALL NOT modify the executable on disk. It SHALL skip the patch and log the reason if the original initializer cannot be verified or the arena already exists.
+
+#### Scenario: Stock executable with the option enabled
+
+- **WHEN** the loader starts on the verified executable before the arena is initialized and the option is enabled
+- **THEN** the game requests the 28 MiB arena using the native allocator
+
+#### Scenario: Option disabled or unsafe to apply
+
+- **WHEN** the option is disabled, an initializer signature differs, or the arena already exists
+- **THEN** the loader leaves the initializer operand unchanged
+
+### Requirement: Optional independent material addressing
+
+For an eligible package intentionally opting its exact geometry into material
+addressing, the accelerated renderer SHALL respect the declared repeat or
+clamp mode on each axis independently in both verified views. The extension
+SHALL NOT be required for acceleration, change the original textures, or
+affect the sampling of other packages.
+
+#### Scenario: An edge overlays repeating ground
+
+- **WHEN** a material requests clamp across a strip and repeat along it
+- **THEN** filtering at the clamped boundary does not pull in the opposite edge
+- **AND** the longitudinal texture still repeats
+- **AND** another material sharing the image retains its own addressing
+
+#### Scenario: Reversed axes
+
+- **WHEN** an opted-in material requests repeat on U and clamp on V
+- **THEN** U repeats and V clamps for both main and selected mirror draws
+
+#### Scenario: Original package or unsupported addressing
+
+- **WHEN** the marker is absent, invalid, stale or not a supported version
+- **THEN** the entire package retains repeat on both axes
+- **AND** eligibility for acceleration is unchanged
+
+#### Scenario: Unrecognised material pair
+
+- **WHEN** a valid marker accompanies a material with an unknown address word
+- **THEN** that material uses repeat on both axes
+- **AND** valid pairs in the same package remain effective
+
 ### Requirement: Large mixed-material custom circuits
 
 With acceleration enabled on a verified Enhanced DX11 installation the loader
@@ -121,3 +167,51 @@ changes to packages or the driver.
 
 - **WHEN** the player switches from a mixed circuit to an eligible Opaque-only circuit
 - **THEN** the original course and its textures render as before without geometry from the mixed circuit
+
+### Requirement: Visibility through layered translucent scenery
+
+For a compatible custom circuit with partially transparent FullAmbient
+textures the accelerated renderer SHALL preserve the visible contribution of
+background scenery through translucent foreground samples in each verified view.
+It SHALL retain solid occlusion, respect the selected draw set and leave
+Opaque-only packages on their existing rendering path.
+
+#### Scenario: A filtered foreground mesh overlaps foliage
+
+- **WHEN** a partially transparent mesh lies in front of visible foliage
+- **THEN** the foliage contributes through the mesh regardless of the order of the two materials
+- **AND** reverse windings for the same two-sided surface do not double its opacity
+
+#### Scenario: Opaque and cutout samples share a texture
+
+- **WHEN** a texture includes empty, translucent and fully solid regions
+- **THEN** a solid sample occludes more distant scenery
+- **AND** a rejected sample contributes neither colour nor depth
+- **AND** changing mip level does not make a surviving fractional sample a solid occluder
+
+#### Scenario: Independent mirror submission
+
+- **WHEN** the renderer receives a scoped mirror selection
+- **THEN** it combines only selected layers inside the mirror rectangle
+- **AND** existing nearer native depth continues to occlude them
+- **AND** the caller's graphics state is restored
+
+#### Scenario: Additional surfaces are unsupported
+
+- **WHEN** the required graphics capabilities or matching surfaces are unavailable
+- **THEN** the package renderer declines the submission before drawing to the destination
+- **AND** native rendering remains available
+
+### Requirement: Preserve presentation-time overlay compatibility
+
+Accelerated custom-track rendering SHALL use the same presentation path and
+restore the host's output and raster bindings after its main and mirror
+passes. It SHALL NOT require disabling the monitor or changing the installed
+graphics driver to use a presentation-time FPS overlay.
+
+#### Scenario: An overlay follows accelerated drawing
+
+- **WHEN** a compatible FPS overlay is visible in a stock race and the player
+  loads a custom circuit with supported accelerated main and mirror rendering
+- **THEN** the overlay stays visible and reports in-race frames on the existing
+  presentation path, without disabling the accelerated renderer

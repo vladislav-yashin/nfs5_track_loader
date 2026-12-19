@@ -57,7 +57,7 @@ Bytes Triangle(bool mask) {
 
 struct Fixture {
     Bytes bytes=Bytes(192);
-    unsigned maskMethod, maskMaterial, maskTriangle, opaqueTriangle, colors, uv;
+    unsigned maskMethod, opaqueMaterial, maskMaterial, maskTriangle, opaqueTriangle, colors, uv;
     unsigned Part(unsigned at,const char* tag,Bytes data,unsigned count=1) {
         const auto start=static_cast<unsigned>((bytes.size()+15)&~15u);
         bytes.resize(start);
@@ -73,7 +73,7 @@ struct Fixture {
         Words(bytes,24,{6,5});
         Part(32,"htMR",Method(false));
         maskMethod=Part(48,"htMR",Method(true));
-        Part(64,"\0\0tm",Material(false));
+        opaqueMaterial=Part(64,"\0\0tm",Material(false));
         maskMaterial=Part(80,"\1\0tm",Material(true));
         static constexpr char name[]="Circuit model mixed";
         Part(96,"emaN",Bytes(name,name+sizeof name));
@@ -103,6 +103,48 @@ int main() {
     assert(BuildAtlasDirectory(atlas,addresses,f.bytes.size()));
     assert(addresses.size()==2 && addresses.front().descriptor==160 && addresses.front().material==1);
 
+    // A material template may be zero-filled or contain mixed words. Neither
+    // opts a legacy package in. A valid marker is tied to one final CRP only.
+    assert(!atlas[0].clampU && !atlas[0].clampV && !atlas[1].clampU && !atlas[1].clampV);
+    constexpr std::string_view text="NFS5-CRP-SAMPLERS-1 "
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n";
+    static_assert(text.size()==external::SamplerMarkerBytes);
+    std::array<unsigned char,32> digest{};
+    for (unsigned i=0;i<digest.size();++i) digest[i]=static_cast<unsigned char>(i);
+    Bytes marker(text.begin(),text.end());
+    assert(external::MatchesSamplerMarker(marker,digest));
+    assert(!external::MatchesSamplerMarker({},digest));
+    auto stale=digest;
+    stale.back()^=1;
+    assert(!external::MatchesSamplerMarker(marker,stale));
+    for (const auto i : {0u,18u,20u,83u,84u}) {
+        auto wrong=marker;
+        wrong[i]^=1; // magic, version 0, first and last hash nibbles, terminator
+        assert(!external::MatchesSamplerMarker(wrong,digest));
+    }
+    marker.push_back(0);
+    assert(!external::MatchesSamplerMarker(marker,digest));
+    marker.resize(marker.size()-2);
+    assert(!external::MatchesSamplerMarker(marker,digest));
+
+    auto pairs=f.bytes;
+    Words(pairs,f.opaqueMaterial+68,{0,1});
+    Words(pairs,f.maskMaterial+68,{1,0});
+    assert(external::ReadPackageGeometry(pairs,atlas));
+    for (const auto& m : atlas) assert(!m.clampU && !m.clampV);
+    assert(external::ReadPackageGeometry(pairs,atlas,true));
+    assert(atlas[0].clampU && !atlas[0].clampV && !atlas[1].clampU && atlas[1].clampV);
+    Words(pairs,f.opaqueMaterial+68,{1,1});
+    Words(pairs,f.maskMaterial+68,{0,0});
+    assert(external::ReadPackageGeometry(pairs,atlas,true));
+    assert(!atlas[0].clampU && !atlas[0].clampV && atlas[1].clampU && atlas[1].clampV);
+    Words(pairs,f.opaqueMaterial+68,{2,0});
+    assert(external::ReadPackageGeometry(pairs,atlas,true));
+    assert(!atlas[0].clampU && !atlas[0].clampV && atlas[1].clampU && atlas[1].clampV);
+    Words(pairs,f.maskMaterial+68,{0,0xffffffff});
+    assert(external::ReadPackageGeometry(pairs,atlas,true));
+    for (const auto& m : atlas) assert(!m.clampU && !m.clampV);
+
     // Reject malformed or unknown data without ever publishing a partial mesh.
     auto reject=[&](unsigned at,unsigned value) {
         auto malformed=f.bytes;
@@ -123,6 +165,14 @@ int main() {
     reject(f.opaqueTriangle+48,9); // Opaque must also resolve RMth slots
     reject(f.uv,0x7fc00000); // NaN
     reject(f.colors,0xff000000); // non-white diffuse is not a white default
+
+    auto shaded=f.bytes;
+    Put(shaded,f.colors,0xff122334);
+    assert(external::ReadPackageGeometry(shaded,atlas,false,true));
+    assert(atlas[0].diffuse.size()==atlas[0].vertices.size());
+    assert(atlas[0].diffuse.front()==0xff342312);
+    Put(shaded,f.colors,0x80122334);
+    assert(!external::ReadPackageGeometry(shaded,atlas,false,true));
 
     auto maskOnly=f.bytes;
     Put(maskOnly,24,5); // no Opaque primitive
