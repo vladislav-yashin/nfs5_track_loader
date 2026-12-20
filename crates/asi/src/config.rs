@@ -19,7 +19,7 @@ pub const DEFAULT_PLUGIN: &str = "dx11z.dll";
 pub struct Config {
     /// When false the loader only logs and installs nothing.
     pub enabled: bool,
-    /// Opt in to a fixed 28 MiB native track arena in the verified game build.
+    /// Opt in to a fixed 48 MiB native track arena in the verified game build.
     pub expanded_track_arena: bool,
     /// Same scale as NFS5 Enhanced: `0` trace, `1` info, `2` warnings, `3` errors, `4` silent.
     pub log_level: u8,

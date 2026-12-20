@@ -110,7 +110,7 @@ fn run() {
     if executable_verified && config.expanded_track_arena {
         let module = unsafe { GetModuleHandleW(core::ptr::null()) };
         match arena::expand(module as usize) {
-            Ok(()) => log::info("native track arena: 28 MiB requested before allocation"),
+            Ok(()) => log::info("native track arena: 48 MiB requested before allocation"),
             Err(reason) => log::warn(format!("native track arena unchanged: {reason}")),
         }
     }

@@ -143,7 +143,7 @@ See [AGENTS.md](AGENTS.md) for workflow and provenance rules.
 
 If a large track cannot load with the stock 24 MiB native track arena, set
 `expanded_track_arena = true` under `[loader]` in `nfs5_track_loader.toml` and restart the game.
-The loader requests 28 MiB on the verified executable before the arena exists.
+The loader requests 48 MiB on the verified executable before the arena exists.
 It does not replace or modify Porsche.exe on disk. The default is off; set the
 option back to `false` and restart to restore stock behavior. This is separate from
 the accelerated renderer's texture budget.

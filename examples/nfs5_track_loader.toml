@@ -5,7 +5,7 @@
 [loader]
 # When false, the loader only logs and installs nothing.
 enabled = true
-# Request a verified 28 MiB native arena for large tracks (stock: 24 MiB).
+# Request a verified 48 MiB native arena for large tracks (stock: 24 MiB).
 expanded_track_arena = false
 # 0 trace, 1 info, 2 warnings, 3 errors, 4 silent; values are clamped to 0..4.
 log_level = 1

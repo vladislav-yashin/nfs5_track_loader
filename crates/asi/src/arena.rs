@@ -6,7 +6,9 @@ const ORIGINAL: [u8; 20] = [
     0x68, 0x00, 0x00, 0x80, 0x01, 0xC7, 0x05, 0xF0, 0xEB, 0x5D, 0x00, 0xC0, 0xFB, 0x59, 0x00, 0xE8,
     0x9D, 0x95, 0x0F, 0x00,
 ];
-const SIZE_BYTE: usize = 3;
+const SIZE_OFFSET: usize = 1;
+const STOCK_BYTES: u32 = 24 << 20;
+const EXPANDED_BYTES: u32 = 48 << 20;
 
 fn check(slot: [u8; 4], code: &[u8]) -> Result<(), &'static str> {
     if slot != [0; 4] {
@@ -38,8 +40,8 @@ pub(crate) fn expand(base: usize) -> Result<(), &'static str> {
     check(slot, &code)?;
 
     // InitializeASI runs synchronously on the game's startup path. Change
-    // just the single immediate byte; the stock allocator and its ABI remain.
-    unsafe { crate::patch::replace_byte(site + SIZE_BYTE, ORIGINAL[SIZE_BYTE], 0xC0) }
+    // just the aligned size operand; the stock allocator and its ABI remain.
+    unsafe { crate::patch::replace_u32(site + SIZE_OFFSET, STOCK_BYTES, EXPANDED_BYTES) }
 }
 
 #[cfg(test)]
@@ -47,17 +49,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changes_only_the_size_operand_from_24_to_28_mib() {
+    fn changes_only_the_size_operand_from_24_to_48_mib() {
         assert_eq!(check([0; 4], &ORIGINAL), Ok(()));
         assert_eq!(
             u32::from_le_bytes(ORIGINAL[1..5].try_into().unwrap()),
-            24 << 20
+            STOCK_BYTES
         );
         let mut candidate = ORIGINAL;
-        candidate[SIZE_BYTE] = 0xC0;
+        candidate[SIZE_OFFSET..SIZE_OFFSET + 4].copy_from_slice(&EXPANDED_BYTES.to_le_bytes());
         assert_eq!(
             u32::from_le_bytes(candidate[1..5].try_into().unwrap()),
-            28 << 20
+            48 << 20
         );
         assert!(check([0; 4], &candidate).is_err());
     }

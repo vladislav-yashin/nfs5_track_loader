@@ -315,23 +315,27 @@ pub(crate) unsafe fn redirect_present_call(site: usize, target: usize) -> Result
 ///
 /// # Safety
 /// The caller must pass a known game instruction that is not executing.
-pub(crate) unsafe fn replace_byte(
+pub(crate) unsafe fn replace_u32(
     address: usize,
-    expected: u8,
-    replacement: u8,
+    expected: u32,
+    replacement: u32,
 ) -> Result<(), &'static str> {
-    let dst = address as *mut u8;
+    let dst = address as *mut u32;
+    if !dst.is_aligned() {
+        return Err("unaligned initializer operand");
+    }
+    let len = std::mem::size_of::<u32>();
     let mut old = 0;
-    if unsafe { VirtualProtect(dst.cast(), 1, PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+    if unsafe { VirtualProtect(dst.cast(), len, PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
         return Err("cannot make the game initializer writable");
     }
     let result = if unsafe { dst.read_volatile() } == expected {
         unsafe { dst.write_volatile(replacement) };
         let process = unsafe { GetCurrentProcess() };
-        if unsafe { FlushInstructionCache(process, dst.cast(), 1) } == 0 {
+        if unsafe { FlushInstructionCache(process, dst.cast(), len) } == 0 {
             unsafe {
                 dst.write_volatile(expected);
-                FlushInstructionCache(process, dst.cast(), 1);
+                FlushInstructionCache(process, dst.cast(), len);
             }
             Err("cannot flush the instruction cache; operand restored")
         } else {
@@ -341,7 +345,7 @@ pub(crate) unsafe fn replace_byte(
         Err("the size operand changed after verification")
     };
     let mut ignored = 0;
-    if unsafe { VirtualProtect(dst.cast(), 1, old, &mut ignored) } == 0 {
+    if unsafe { VirtualProtect(dst.cast(), len, old, &mut ignored) } == 0 {
         crate::log::error("could not restore the initializer page protection");
     }
     result
