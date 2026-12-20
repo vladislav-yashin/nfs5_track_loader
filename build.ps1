@@ -44,8 +44,10 @@ try {
     $release = Join-Path $root 'target\i686-pc-windows-gnu\release'
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
-    $asi = Join-Path $dist 'nfs5_custom_tracks.asi'
-    Copy-Item (Join-Path $release 'nfs5_custom_tracks.dll') $asi -Force
+    $asi = Join-Path $dist 'nfs5_track_loader.asi'
+    Copy-Item (Join-Path $release 'nfs5_track_loader.dll') $asi -Force
+    $ini = Join-Path $dist 'nfs5_track_loader.ini'
+    Copy-Item (Join-Path $root 'examples\nfs5_track_loader.ini') $ini -Force
 
     $dump = & objdump.exe -f -p $asi
     if ($LASTEXITCODE -ne 0) {
@@ -79,7 +81,7 @@ try {
     $smoke = & (Join-Path $release 'nfs5-asi-smoke.exe') $asi $sandbox
     if ($LASTEXITCODE -ne 0) { throw 'The passive ASI smoke test failed.' }
 
-    $log = Get-Content (Join-Path $sandbox 'nfs5_custom_tracks.log') -Raw
+    $log = Get-Content (Join-Path $sandbox 'nfs5_track_loader.log') -Raw
     foreach ($expected in @('package ok: brands_hatch_indy', 'CreateFileA=true', 'track-scan=true')) {
         if ($log -notmatch [regex]::Escape($expected)) {
             throw "The loader log does not contain '$expected'."
@@ -92,10 +94,10 @@ try {
         }
     }
     # A new process reloads the INI and repeats the same file-open checks with tracing.
-    Set-Content -LiteralPath (Join-Path $sandbox 'nfs5_custom_tracks.ini') -Value 'LogLevel = 0' -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $sandbox 'nfs5_track_loader.ini') -Value 'LogLevel = 0' -Encoding ascii
     $traceSmoke = & (Join-Path $release 'nfs5-asi-smoke.exe') $asi $sandbox
     if ($LASTEXITCODE -ne 0) { throw 'The traced ASI smoke test failed.' }
-    $traceLog = Get-Content (Join-Path $sandbox 'nfs5_custom_tracks.log') -Raw
+    $traceLog = Get-Content (Join-Path $sandbox 'nfs5_track_loader.log') -Raw
     if ($traceLog -notmatch '\[TRACE\].*package.*brands_hatch_indy\.crp') {
         throw 'The traced smoke test did not exercise package logging.'
     }

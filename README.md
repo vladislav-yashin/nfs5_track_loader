@@ -7,7 +7,7 @@ Enhanced. The Porsche Track Editor distribution profile packages circuits for th
 
 - Package contract (schema 1), discovery and validation are implemented and checked by a headless
   command.
-- A single 32-bit `nfs5_custom_tracks.asi` registers package names and catalogue entries,
+- A single 32-bit `nfs5_track_loader.asi` registers package names and catalogue entries,
   serves track resources and optionally accelerates eligible packages on the original DX11 driver.
   See [renderer provenance](docs/renderer-provenance.md) and the
   [acceptance procedure](docs/rendering-acceptance.md).
@@ -47,24 +47,24 @@ target both use it). It runs formatting, Clippy, the workspace tests, builds the
 `i686-pc-windows-gnu` release, checks that the image is 32-bit and exports `InitializeASI`, then
 loads the result in a 32-bit process and verifies the discovery log. It never starts the game.
 
-Output: `dist/nfs5_custom_tracks.asi`.
+Output: `dist/nfs5_track_loader.asi` and the default `dist/nfs5_track_loader.ini`.
 
 ## Runtime files
 
-Install only `nfs5_custom_tracks.asi` from this project next to `Porsche.exe`.
+Install only `nfs5_track_loader.asi` from this project next to `Porsche.exe`.
 Keep Enhanced and the original driver in place. If upgrading from the two-module
 prototype, move `nfs5_external_track.asi` out of the game directory before starting.
 Its old INI is unused. Set `AccelerateRendering = 1` under `[Loader]` in
-`nfs5_custom_tracks.ini` to enable the integrated renderer (default off).
+`nfs5_track_loader.ini` to enable the integrated renderer (default off).
 A package can opt out with `"accelerate_rendering": false`.
 The original FSH remains the GPU input. Large or rectangular textures can use
 a temporary, size-limited view for native rendering.
 
 Optional runtime files live next to the executable.
 
-- `nfs5_custom_tracks.ini` — `Enabled` (`1`/`0`), `LogLevel` (`0` trace, `1` info, `2` warnings,
+- `nfs5_track_loader.ini` — `Enabled` (`1`/`0`), `LogLevel` (`0` trace, `1` info, `2` warnings,
   `3` errors, `4` silent) and `InjectCatalogue` (`1`/`0`, the catalogue and circuit-list injection).
-- `nfs5_custom_tracks.log` — one file per session: executable check, catalogue, every installed
+- `nfs5_track_loader.log` — one file per session: executable check, catalogue, every installed
   package, the installed file layer and, at `LogLevel = 0`, every track resource the engine asks for.
 
 ### File layer
@@ -106,7 +106,7 @@ See [AGENTS.md](AGENTS.md) for workflow and provenance rules.
 ### Large custom tracks
 
 If a large track cannot load with the stock 24 MiB native track arena, set
-`ExpandedTrackArena = 1` in `nfs5_custom_tracks.ini` and restart the game.
+`ExpandedTrackArena = 1` in `nfs5_track_loader.ini` and restart the game.
 The loader requests 28 MiB on the verified executable before the arena exists.
 It does not replace or modify Porsche.exe on disk. The default is off; set the
 option back to 0 and restart to restore stock behavior. This is separate from

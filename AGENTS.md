@@ -8,7 +8,7 @@
 
 ## Implementation and provenance
 
-- Build the loader and accelerated renderer into one `nfs5_custom_tracks.asi`. Reuse of the existing renderer and earlier experimental integrations is authorized. Retain applicable license notices and document the source of reused code.
+- Build the loader and accelerated renderer into one `nfs5_track_loader.asi`. Reuse of the existing renderer and earlier experimental integrations is authorized. Retain applicable license notices and document the source of reused code.
 - Use observable game behavior, independently collected measurements and authorized public documentation as reference material. Record provenance for external material and dependencies.
 - Keep private captures, game assets, saves, binaries and machine-specific notes under `.local/references/` when needed. Keep them out of version control. Use project-relative paths or portable placeholders in tracked files.
 

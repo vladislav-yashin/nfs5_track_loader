@@ -85,7 +85,7 @@ fn main() {
     println!("smoke: InitializeASI returned");
 
     if let Some(root) = &root {
-        let log_path = root.join("nfs5_custom_tracks.log");
+        let log_path = root.join("nfs5_track_loader.log");
         let log = std::fs::read_to_string(&log_path).unwrap_or_else(|error| {
             fail(&format!(
                 "log '{}' is unreadable: {error}",

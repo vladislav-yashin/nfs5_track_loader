@@ -39,7 +39,7 @@ target. Gameplay acceptance does not depend on reaching it or measuring an impro
 
 - A **copy** of the Enhanced installation is used, never the fixture installation and never the stock
   assets. The copy is disposable and is recreated from the fixture before the first run of a session.
-- The build under test is `dist/nfs5_custom_tracks.asi`, built from the commit being accepted, and is
+- The build under test is `dist/nfs5_track_loader.asi`, built from the commit being accepted, and is
   copied next to `Porsche.exe` in that copy.
 - The reference package is present in `<copy>/CustomTracks/` and passes the contract check:
   `cargo run -p nfs5-custom-tracks-cli -- check <copy>/CustomTracks --game <copy>` exits `0`.
@@ -91,7 +91,7 @@ Recorded once per session, verbatim:
 - Video settings: resolution from the table above, and the detail, texture, effects and mirror
   settings as the game displays them. The mirror is **enabled**. Values are copied into the run
   record; they are not changed between runs.
-- `nfs5_custom_tracks.ini` next to `Porsche.exe`:
+- `nfs5_track_loader.ini` next to `Porsche.exe`:
   - `Enabled = 1`, `InjectCatalogue = 1` for every run;
   - `AccelerateRendering = 0` for the native baseline and `1` for explicit
     experimental runs (including fallback tests); it is off by default;
@@ -100,7 +100,7 @@ Recorded once per session, verbatim:
   - `LogLevel = 2` for the timing runs, because `LogLevel = 0` writes one line per track resource
     request and distorts frame timing;
   - `LogLevel = 0` only for the separate validation pass that checks resource serving.
-- One game session per run. The log file `nfs5_custom_tracks.log` is copied out and cleared between
+- One game session per run. The log file `nfs5_track_loader.log` is copied out and cleared between
   runs so each run directory holds exactly one session log.
 
 ### Arming evidence
@@ -219,10 +219,10 @@ Run artifacts are machine-specific and stay out of version control, under
 ```text
 system.txt            machine, driver, OS, display and game settings as recorded
 package.txt           manifest id and version, file list and SHA-256 per package file
-nfs5_custom_tracks.ini        the configuration used for this run
+nfs5_track_loader.ini        the configuration used for this run
 frames.csv            present log for the measured window
 screenshots/          four checkpoints, main and mirror
-nfs5_custom_tracks.log        loader log
+nfs5_track_loader.log        loader log
 nfs5-atlas-queue-<pid>.log    integrated renderer log when enabled
 summary.md            the results table below, filled for this run
 ```

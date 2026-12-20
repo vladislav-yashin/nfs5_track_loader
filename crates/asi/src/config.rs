@@ -1,6 +1,6 @@
 //! Minimal configuration reader.
 //!
-//! The loader accepts an optional `nfs5_custom_tracks.ini` next to `Porsche.exe`.
+//! The loader accepts an optional `nfs5_track_loader.ini` next to `Porsche.exe`.
 //! The parser is deliberately small: sections are ignored, comments start with
 //! `;` or `#`, and unknown keys are tolerated so an older loader keeps working
 //! with a newer file.
@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::render::calls;
 
 /// Configuration file name next to the executable.
-pub const FILE_NAME: &str = "nfs5_custom_tracks.ini";
+pub const FILE_NAME: &str = "nfs5_track_loader.ini";
 
 /// Renderer plug-in the accelerated path expects, as the engine loads it.
 pub const DEFAULT_PLUGIN: &str = "dx11z.dll";
@@ -289,6 +289,12 @@ mod tests {
     #[test]
     fn clamps_the_log_level() {
         assert_eq!(Config::parse("LogLevel = 9").log_level, 4);
+    }
+
+    #[test]
+    fn the_example_ini_matches_the_defaults() {
+        let text = include_str!("../../../examples/nfs5_track_loader.ini");
+        assert_eq!(Config::parse(text), Config::default());
     }
 
     #[test]

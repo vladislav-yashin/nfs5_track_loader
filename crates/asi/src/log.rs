@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 /// Log file name next to the executable.
-pub const FILE_NAME: &str = "nfs5_custom_tracks.log";
+pub const FILE_NAME: &str = "nfs5_track_loader.log";
 
 static GLOBAL: OnceLock<Mutex<Logger>> = OnceLock::new();
 

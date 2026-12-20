@@ -161,7 +161,7 @@ static BATCHER: Shared<Option<Batcher>> = Shared::new(None);
 /// The material trace, when the configuration asked for one.
 static TRACE: Shared<Option<MaterialTrace>> = Shared::new(None);
 /// Name of the trace summary next to the executable.
-pub const TRACE_FILE: &str = "nfs5_custom_tracks.material.log";
+pub const TRACE_FILE: &str = "nfs5_track_loader.material.log";
 /// How many recorded calls pass between two flushes of the summary.
 const TRACE_CALL_INTERVAL: u64 = 4096;
 /// How long the summary may lag behind the traffic before it is written anyway.
