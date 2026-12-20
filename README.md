@@ -47,25 +47,61 @@ target both use it). It runs formatting, Clippy, the workspace tests, builds the
 `i686-pc-windows-gnu` release, checks that the image is 32-bit and exports `InitializeASI`, then
 loads the result in a 32-bit process and verifies the discovery log. It never starts the game.
 
-Output: `dist/nfs5_track_loader.asi` and the default `dist/nfs5_track_loader.ini`.
+Output: `dist/nfs5_track_loader.asi` and the default `dist/nfs5_track_loader.toml`.
 
 ## Runtime files
 
-Install only `nfs5_track_loader.asi` from this project next to `Porsche.exe`.
+Install `nfs5_track_loader.asi` from this project next to `Porsche.exe`.
 Keep Enhanced and the original driver in place. If upgrading from the two-module
 prototype, move `nfs5_external_track.asi` out of the game directory before starting.
-Its old INI is unused. Set `AccelerateRendering = 1` under `[Loader]` in
-`nfs5_track_loader.ini` to enable the integrated renderer (default off).
-A package can opt out with `"accelerate_rendering": false`.
 The original FSH remains the GPU input. Large or rectangular textures can use
 a temporary, size-limited view for native rendering.
 
 Optional runtime files live next to the executable.
 
-- `nfs5_track_loader.ini` — `Enabled` (`1`/`0`), `LogLevel` (`0` trace, `1` info, `2` warnings,
-  `3` errors, `4` silent) and `InjectCatalogue` (`1`/`0`, the catalogue and circuit-list injection).
+- `nfs5_track_loader.toml` — loader and renderer settings in the `[loader]` and `[renderer]`
+  tables. If the file is absent, the defaults below are used.
 - `nfs5_track_loader.log` — one file per session: executable check, catalogue, every installed
-  package, the installed file layer and, at `LogLevel = 0`, every track resource the engine asks for.
+  package, the installed file layer and, at `log_level = 0`, every track resource the engine asks for.
+
+The legacy `nfs5_track_loader.ini` is no longer read. An installation with only that file starts
+with the documented defaults.
+
+### Configuration
+
+Copy `examples/nfs5_track_loader.toml` next to `Porsche.exe` and edit it as needed. Every supported
+key and its default value is listed below.
+
+```toml
+[loader]
+enabled = true
+expanded_track_arena = false
+log_level = 1
+inject_catalogue = true
+
+[renderer]
+accelerate_rendering = false
+acceleration_page = "auto"
+renderer_plugin = "dx11z.dll"
+render_diagnostics = false
+material_trace = false
+pre_gather_trace = false
+native_projection_simd = false
+stock_vertex_preview = false
+stock_vertex_before_append = false
+native_mesh_profile = false
+native_append_shadow = false
+native_append_fast = false
+native_append_ab = false
+```
+
+Table and key names are case-sensitive. Omitted keys keep their defaults. Booleans must be TOML
+`true` or `false`; `log_level` is an integer clamped to `0`–`4`; `acceleration_page` accepts `"auto"`
+or an integer page handle; and `renderer_plugin` must be a non-empty string. A wrong value affects
+only its own key, while a malformed TOML document falls back to all defaults.
+
+Accelerated rendering is opt-in: set `accelerate_rendering = true` under `[renderer]` and restart
+the game. A package can opt out with `"accelerate_rendering": false` in its manifest.
 
 ### File layer
 
@@ -90,7 +126,7 @@ Two `call rel32` sites are redirected, both checked against the verified build b
 
 Records use the game's allocators and the game's own vector insert, so the engine frees them the way
 it frees its own. `SaveData\nfs5.trk` is never redirected or rewritten by the loader. Set
-`InjectCatalogue = 0` to keep the file layer but leave the catalogue untouched.
+`inject_catalogue = false` under `[loader]` to keep the file layer but leave the catalogue untouched.
 
 The loader validates the executable against the verified USA v3.5 build (timestamp `0x393C2E8F`,
 image size `0x002E3000`) and disables itself on any other build instead of patching unknown code.
@@ -106,15 +142,18 @@ See [AGENTS.md](AGENTS.md) for workflow and provenance rules.
 ### Large custom tracks
 
 If a large track cannot load with the stock 24 MiB native track arena, set
-`ExpandedTrackArena = 1` in `nfs5_track_loader.ini` and restart the game.
+`expanded_track_arena = true` under `[loader]` in `nfs5_track_loader.toml` and restart the game.
 The loader requests 28 MiB on the verified executable before the arena exists.
 It does not replace or modify Porsche.exe on disk. The default is off; set the
-option back to 0 and restart to restore stock behavior. This is separate from
+option back to `false` and restart to restore stock behavior. This is separate from
 the accelerated renderer's texture budget.
 
 ### Render diagnostics
 
-Detailed renderer profiling is off by default. Set `RenderDiagnostics = 1` in the loader INI and restart the game to collect per-process renderer traces. It does not enable or disable acceleration. With profiling off, package rejection and fallback still appear in the normal loader log according to LogLevel.
+Detailed renderer profiling is off by default. Set `render_diagnostics = true` under `[renderer]`
+and restart the game to collect per-process renderer traces. It does not enable or disable
+acceleration. With profiling off, package rejection and fallback still appear in the normal loader
+log according to `loader.log_level`.
 
 ## License
 

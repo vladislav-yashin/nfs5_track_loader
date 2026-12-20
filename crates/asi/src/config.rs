@@ -1,16 +1,15 @@
-//! Minimal configuration reader.
+//! TOML configuration reader.
 //!
-//! The loader accepts an optional `nfs5_track_loader.ini` next to `Porsche.exe`.
-//! The parser is deliberately small: sections are ignored, comments start with
-//! `;` or `#`, and unknown keys are tolerated so an older loader keeps working
-//! with a newer file.
+//! The loader accepts an optional `nfs5_track_loader.toml` next to `Porsche.exe`.
+//! Known keys are validated individually so invalid values do not discard other
+//! valid settings. Unknown keys and tables are ignored for forward compatibility.
 
 use std::path::Path;
 
 use crate::render::calls;
 
 /// Configuration file name next to the executable.
-pub const FILE_NAME: &str = "nfs5_track_loader.ini";
+pub const FILE_NAME: &str = "nfs5_track_loader.toml";
 
 /// Renderer plug-in the accelerated path expects, as the engine loads it.
 pub const DEFAULT_PLUGIN: &str = "dx11z.dll";
@@ -88,219 +87,429 @@ impl Config {
         Self::parse(&text)
     }
 
-    /// Parses configuration text.
+    /// Parses TOML configuration text, falling back to defaults on a syntax error.
     #[must_use]
     pub fn parse(text: &str) -> Self {
+        let Ok(document) = text.parse::<toml::Table>() else {
+            return Self::default();
+        };
         let mut config = Self::default();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty()
-                || line.starts_with(';')
-                || line.starts_with('#')
-                || line.starts_with('[')
-            {
-                continue;
+
+        if let Some(loader) = document.get("loader").and_then(toml::Value::as_table) {
+            set_bool(loader, "enabled", &mut config.enabled);
+            set_bool(
+                loader,
+                "expanded_track_arena",
+                &mut config.expanded_track_arena,
+            );
+            if let Some(level) = loader.get("log_level").and_then(toml::Value::as_integer) {
+                config.log_level = u8::try_from(level.clamp(0, 4)).unwrap_or(config.log_level);
             }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let value = value.trim();
-            match key.trim().to_ascii_lowercase().as_str() {
-                "enabled" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.enabled = enabled;
-                    }
-                }
-                "expandedtrackarena" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.expanded_track_arena = enabled;
-                    }
-                }
-                "loglevel" => {
-                    if let Ok(level) = value.parse::<u8>() {
-                        config.log_level = level.min(4);
-                    }
-                }
-                "injectcatalogue" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.inject_catalogue = enabled;
-                    }
-                }
-                "acceleraterendering" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.accelerate_rendering = enabled;
-                    }
-                }
-                "accelerationpage" => {
+            set_bool(loader, "inject_catalogue", &mut config.inject_catalogue);
+        }
+
+        if let Some(renderer) = document.get("renderer").and_then(toml::Value::as_table) {
+            set_bool(
+                renderer,
+                "accelerate_rendering",
+                &mut config.accelerate_rendering,
+            );
+            match renderer.get("acceleration_page") {
+                Some(toml::Value::String(value)) if value.trim().eq_ignore_ascii_case("auto") => {
                     config.acceleration_page = calls::Selection::parse(value);
                 }
-                "materialtrace" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.material_trace = enabled;
+                Some(toml::Value::Integer(value)) => {
+                    if let Ok(page) = u32::try_from(*value) {
+                        config.acceleration_page = calls::Selection::Handle(page);
                     }
-                }
-                "pregathertrace" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.pre_gather_trace = enabled;
-                    }
-                }
-                "nativeprojectionsimd" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.native_projection_simd = enabled;
-                    }
-                }
-                "stockvertexpreview" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.stock_vertex_preview = enabled;
-                    }
-                }
-                "stockvertexbeforeappend" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.stock_vertex_before_append = enabled;
-                    }
-                }
-                "renderdiagnostics" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.render_diagnostics = enabled;
-                    }
-                }
-                "nativemeshprofile" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.native_mesh_profile = enabled;
-                    }
-                }
-                "nativeappendshadow" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.native_append_shadow = enabled;
-                    }
-                }
-                "nativeappendfast" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.native_append_fast = enabled;
-                    }
-                }
-                "nativeappendab" => {
-                    if let Some(enabled) = parse_bool(value) {
-                        config.native_append_ab = enabled;
-                    }
-                }
-                "rendererplugin" if !value.is_empty() => {
-                    config.renderer_plugin = value.to_owned();
                 }
                 _ => {}
             }
+            if let Some(plugin) = renderer
+                .get("renderer_plugin")
+                .and_then(toml::Value::as_str)
+                .filter(|value| !value.is_empty())
+            {
+                config.renderer_plugin = plugin.to_owned();
+            }
+            set_bool(
+                renderer,
+                "render_diagnostics",
+                &mut config.render_diagnostics,
+            );
+            set_bool(renderer, "material_trace", &mut config.material_trace);
+            set_bool(renderer, "pre_gather_trace", &mut config.pre_gather_trace);
+            set_bool(
+                renderer,
+                "native_projection_simd",
+                &mut config.native_projection_simd,
+            );
+            set_bool(
+                renderer,
+                "stock_vertex_preview",
+                &mut config.stock_vertex_preview,
+            );
+            set_bool(
+                renderer,
+                "stock_vertex_before_append",
+                &mut config.stock_vertex_before_append,
+            );
+            set_bool(
+                renderer,
+                "native_mesh_profile",
+                &mut config.native_mesh_profile,
+            );
+            set_bool(
+                renderer,
+                "native_append_shadow",
+                &mut config.native_append_shadow,
+            );
+            set_bool(
+                renderer,
+                "native_append_fast",
+                &mut config.native_append_fast,
+            );
+            set_bool(renderer, "native_append_ab", &mut config.native_append_ab);
         }
+
         config
     }
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
-    match value.to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
+fn set_bool(table: &toml::Table, key: &str, target: &mut bool) {
+    if let Some(value) = table.get(key).and_then(toml::Value::as_bool) {
+        *target = value;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
-    #[test]
-    fn defaults_are_used_without_a_file() {
-        let config = Config::default();
-        assert!(config.enabled);
-        assert_eq!(config.log_level, 1);
-        assert!(
-            !config.accelerate_rendering,
-            "experimental acceleration must not run by default"
-        );
-        assert_eq!(config.acceleration_page, calls::Selection::All);
-        assert!(
-            !config.material_trace,
-            "the trace is a diagnostic, not a default"
-        );
-        assert_eq!(config.renderer_plugin, DEFAULT_PLUGIN);
-        assert!(!config.pre_gather_trace);
-        assert!(!config.native_mesh_profile);
-        assert!(!config.render_diagnostics);
-        assert!(Config::parse("RenderDiagnostics=1").render_diagnostics);
-        assert!(!Config::parse("RenderDiagnostics=0").render_diagnostics);
-        assert!(!config.native_append_shadow);
-        assert!(Config::parse("NativeAppendShadow = on").native_append_shadow);
-        assert!(Config::parse("NativeMeshProfile = on").native_mesh_profile);
-        assert!(Config::parse("PreGatherTrace = on").pre_gather_trace);
-        assert!(!config.stock_vertex_preview);
-        assert!(!config.stock_vertex_before_append);
-        assert!(Config::parse("StockVertexBeforeAppend = 1").stock_vertex_before_append);
-        assert!(Config::parse("StockVertexPreview = 1").stock_vertex_preview);
+    static NEXT_TEMP_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new() -> Self {
+            let sequence = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("nfs5-config-{}-{sequence}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("temp dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn expected_defaults() -> Config {
+        Config {
+            enabled: true,
+            expanded_track_arena: false,
+            log_level: 1,
+            inject_catalogue: true,
+            accelerate_rendering: false,
+            acceleration_page: calls::Selection::All,
+            material_trace: false,
+            pre_gather_trace: false,
+            native_projection_simd: false,
+            stock_vertex_preview: false,
+            stock_vertex_before_append: false,
+            native_mesh_profile: false,
+            render_diagnostics: false,
+            native_append_shadow: false,
+            native_append_fast: false,
+            native_append_ab: false,
+            renderer_plugin: DEFAULT_PLUGIN.to_owned(),
+        }
     }
 
     #[test]
-    fn reads_the_acceleration_switches() {
+    fn defaults_are_used_for_an_empty_document() {
+        assert_eq!(Config::default(), expected_defaults());
+        assert_eq!(Config::parse(""), expected_defaults());
+        assert_eq!(Config::parse("# comment only\n"), expected_defaults());
+    }
+
+    #[test]
+    fn the_example_toml_matches_the_defaults() {
+        let text = include_str!("../../../examples/nfs5_track_loader.toml");
+        assert_eq!(Config::parse(text), expected_defaults());
+    }
+
+    #[test]
+    fn documentation_toml_examples_are_valid() {
+        let documents = [
+            include_str!("../../../README.md"),
+            include_str!("../../../docs/rendering-acceptance.md"),
+            include_str!("../../../docs/release-notes.md"),
+        ];
+        let mut readme_blocks = 0;
+        for (index, document) in documents.into_iter().enumerate() {
+            for block in document.split("```toml").skip(1) {
+                let (text, _) = block.split_once("```").expect("closing TOML fence");
+                text.parse::<toml::Table>()
+                    .expect("valid TOML documentation example");
+                if index == 0 {
+                    assert_eq!(Config::parse(text), expected_defaults());
+                    readme_blocks += 1;
+                }
+            }
+        }
+        assert_eq!(readme_blocks, 1, "README configuration example");
+    }
+
+    #[test]
+    fn reads_every_supported_key() {
         let config = Config::parse(
-            "AccelerateRendering = 0\nAccelerationPage = 42\nMaterialTrace = 1\n\
-             RendererPlugin = dx7z.dll\n",
+            r#"
+[loader]
+enabled = false
+expanded_track_arena = true
+log_level = 3
+inject_catalogue = false
+
+[renderer]
+accelerate_rendering = true
+acceleration_page = 42
+renderer_plugin = "dx7z.dll"
+render_diagnostics = true
+material_trace = true
+pre_gather_trace = true
+native_projection_simd = true
+stock_vertex_preview = true
+stock_vertex_before_append = true
+native_mesh_profile = true
+native_append_shadow = true
+native_append_fast = true
+native_append_ab = true
+"#,
         );
-        assert!(!config.accelerate_rendering);
-        assert!(Config::parse("AccelerateRendering = 1").accelerate_rendering);
-        assert!(!Config::parse("AccelerateRendering = invalid").accelerate_rendering);
-        assert_eq!(config.acceleration_page, calls::Selection::Handle(42));
-        assert!(config.material_trace);
-        assert_eq!(config.renderer_plugin, "dx7z.dll");
+
+        assert_eq!(
+            config,
+            Config {
+                enabled: false,
+                expanded_track_arena: true,
+                log_level: 3,
+                inject_catalogue: false,
+                accelerate_rendering: true,
+                acceleration_page: calls::Selection::Handle(42),
+                material_trace: true,
+                pre_gather_trace: true,
+                native_projection_simd: true,
+                stock_vertex_preview: true,
+                stock_vertex_before_append: true,
+                native_mesh_profile: true,
+                render_diagnostics: true,
+                native_append_shadow: true,
+                native_append_fast: true,
+                native_append_ab: true,
+                renderer_plugin: "dx7z.dll".to_owned(),
+            }
+        );
     }
 
     #[test]
-    fn the_page_selection_falls_back_to_automatic() {
-        assert_eq!(
-            Config::parse("AccelerationPage = auto").acceleration_page,
-            calls::Selection::All
-        );
-        assert_eq!(
-            Config::parse("AccelerationPage = nonsense").acceleration_page,
-            calls::Selection::All
-        );
-    }
-
-    #[test]
-    fn reads_the_supported_keys() {
+    fn omitted_keys_keep_their_defaults() {
         let config =
-            Config::parse("; comment\n[Loader]\nEnabled = no\nLogLevel = 3\nUnknown = 1\n");
-        assert!(!config.enabled);
-        assert_eq!(config.log_level, 3);
-    }
-
-    #[test]
-    fn reads_the_arena_switch() {
-        assert!(!Config::default().expanded_track_arena);
-        assert!(Config::parse("ExpandedTrackArena = on").expanded_track_arena);
-        assert!(!Config::parse("ExpandedTrackArena = 28").expanded_track_arena);
-        assert!(
-            !Config::parse("ExpandedTrackArena = 1\nExpandedTrackArena = off").expanded_track_arena
+            Config::parse("[loader]\nlog_level = 0\n\n[renderer]\nmaterial_trace = true\n");
+        assert_eq!(
+            config,
+            Config {
+                log_level: 0,
+                material_trace: true,
+                ..expected_defaults()
+            }
         );
     }
 
     #[test]
-    fn reads_the_catalogue_switch() {
-        assert!(Config::default().inject_catalogue);
-        assert!(!Config::parse("InjectCatalogue = 0").inject_catalogue);
+    fn clamps_the_log_level_to_the_supported_range() {
+        for (value, expected) in [(-8, 0), (0, 0), (4, 4), (9, 4)] {
+            let text = format!("[loader]\nlog_level = {value}\n");
+            assert_eq!(
+                Config::parse(&text).log_level,
+                expected,
+                "log_level = {value}"
+            );
+        }
     }
 
     #[test]
-    fn clamps_the_log_level() {
-        assert_eq!(Config::parse("LogLevel = 9").log_level, 4);
+    fn accepts_automatic_and_numeric_acceleration_pages() {
+        for value in ["auto", "AUTO", " auto "] {
+            let text = format!("[renderer]\nacceleration_page = \"{value}\"\n");
+            assert_eq!(
+                Config::parse(&text).acceleration_page,
+                calls::Selection::All
+            );
+        }
+        assert_eq!(
+            Config::parse("[renderer]\nacceleration_page = 42\n").acceleration_page,
+            calls::Selection::Handle(42)
+        );
+        assert_eq!(
+            Config::parse("[renderer]\nacceleration_page = 4294967295\n").acceleration_page,
+            calls::Selection::Handle(u32::MAX)
+        );
     }
 
     #[test]
-    fn the_example_ini_matches_the_defaults() {
-        let text = include_str!("../../../examples/nfs5_track_loader.ini");
-        assert_eq!(Config::parse(text), Config::default());
+    fn invalid_acceleration_pages_fall_back_to_automatic() {
+        for value in ["\"nonsense\"", "\"42\"", "-1", "4294967296"] {
+            let text = format!("[renderer]\nacceleration_page = {value}\n");
+            assert_eq!(
+                Config::parse(&text).acceleration_page,
+                calls::Selection::All,
+                "acceleration_page = {value}"
+            );
+        }
     }
 
     #[test]
-    fn ignores_broken_lines() {
-        let config = Config::parse("garbage\nEnabled = maybe\n");
-        assert!(config.enabled);
-        assert_eq!(config.log_level, 1);
+    fn wrong_types_keep_every_setting_at_its_default() {
+        let config = Config::parse(
+            r#"
+[loader]
+enabled = "yes"
+expanded_track_arena = 1
+log_level = true
+inject_catalogue = "false"
+
+[renderer]
+accelerate_rendering = 1
+acceleration_page = true
+renderer_plugin = 42
+render_diagnostics = "true"
+material_trace = 1
+pre_gather_trace = "true"
+native_projection_simd = 0
+stock_vertex_preview = "false"
+stock_vertex_before_append = 1
+native_mesh_profile = "true"
+native_append_shadow = 0
+native_append_fast = "true"
+native_append_ab = 1
+"#,
+        );
+        assert_eq!(config, expected_defaults());
+        assert_eq!(
+            Config::parse("loader = true\nrenderer = \"invalid\"\n"),
+            expected_defaults()
+        );
+    }
+
+    #[test]
+    fn invalid_values_do_not_block_other_valid_settings() {
+        let config = Config::parse(
+            r#"
+[loader]
+enabled = "yes"
+log_level = 3
+
+[renderer]
+acceleration_page = "nonsense"
+renderer_plugin = ""
+material_trace = true
+"#,
+        );
+        assert_eq!(
+            config,
+            Config {
+                log_level: 3,
+                material_trace: true,
+                ..expected_defaults()
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_toml_falls_back_to_all_defaults() {
+        let config = Config::parse(
+            "[loader]\nenabled = false\nlog_level = 3\n[renderer\nmaterial_trace = true\n",
+        );
+        assert_eq!(config, expected_defaults());
+    }
+
+    #[test]
+    fn ignores_unknown_keys_tables_and_legacy_names() {
+        let config = Config::parse(
+            r#"
+Enabled = false
+LogLevel = 4
+
+[Loader]
+enabled = false
+log_level = 4
+
+[loader]
+Enabled = false
+LogLevel = 4
+log_level = 2
+unknown_key = "ignored"
+
+[renderer]
+AccelerateRendering = true
+RenderDiagnostics = true
+material_trace = true
+unknown_key = 42
+
+[Unknown]
+enabled = false
+material_trace = false
+"#,
+        );
+        assert_eq!(
+            config,
+            Config {
+                log_level: 2,
+                material_trace: true,
+                ..expected_defaults()
+            }
+        );
+    }
+
+    #[test]
+    fn load_reads_only_the_toml_file() {
+        assert_eq!(FILE_NAME, "nfs5_track_loader.toml");
+        let temp = TempDir::new();
+        assert_eq!(Config::load(temp.path()), expected_defaults());
+
+        fs::write(
+            temp.path().join("nfs5_track_loader.ini"),
+            "Enabled=0\nLogLevel=4\n",
+        )
+        .expect("legacy INI");
+        assert_eq!(Config::load(temp.path()), expected_defaults());
+
+        fs::write(
+            temp.path().join("nfs5_track_loader.toml"),
+            "[loader]\nenabled = false\nlog_level = 3\n",
+        )
+        .expect("TOML config");
+        assert_eq!(
+            Config::load(temp.path()),
+            Config {
+                enabled: false,
+                log_level: 3,
+                ..expected_defaults()
+            }
+        );
     }
 }

@@ -13,3 +13,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 nfs5-custom-tracks-core = { path = "../core" }
+toml.workspace = true

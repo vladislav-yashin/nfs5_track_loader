@@ -1,5 +1,13 @@
 # Release notes
 
+## TOML loader configuration, 2026-12-20
+
+The loader now reads optional `nfs5_track_loader.toml` next to `Porsche.exe` and no longer reads the
+legacy `nfs5_track_loader.ini`. Migrate existing settings manually into the `[loader]` and `[renderer]`
+tables using the snake_case keys and TOML value types documented in the
+[README configuration](../README.md#configuration). The distribution includes the default TOML file
+instead of the legacy INI example.
+
 ## Saved catalogue and file tracing fixes, 2026-12-13
 
 The loader now appends only missing package IDs to the loaded catalogue.
@@ -24,8 +32,8 @@ returned their expected data.
 ## Single ASI local build, 2026-12-13
 
 The loader and package renderer now ship in one x86 `nfs5_custom_tracks.asi`.
-Enable `AccelerateRendering = 1` in the loader INI and remove the standalone
-prototype ASI from the active plugin set. See [provenance](renderer-provenance.md).
+Enable `accelerate_rendering = true` under `[renderer]` in `nfs5_track_loader.toml` and remove the
+standalone prototype ASI from the active plugin set. See [provenance](renderer-provenance.md).
 
 The tested build is 4,673,536 bytes with SHA-256
 `c0b2f61604ae4cd8835608f6172cb5e22e344614355a23ebe77293daab8e3247`.

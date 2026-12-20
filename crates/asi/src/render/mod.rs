@@ -81,7 +81,7 @@ use core::ffi::c_void;
 /// What the loader hands the accelerated path.
 #[derive(Debug, Clone)]
 pub struct Acceleration {
-    /// `AccelerateRendering` from the configuration.
+    /// `renderer.accelerate_rendering` from the configuration.
     pub enabled: bool,
     /// The renderer plug-in the accelerated path waits for.
     pub plugin: String,

@@ -39,8 +39,8 @@ target. Gameplay acceptance does not depend on reaching it or measuring an impro
 
 - A **copy** of the Enhanced installation is used, never the fixture installation and never the stock
   assets. The copy is disposable and is recreated from the fixture before the first run of a session.
-- The build under test is `dist/nfs5_track_loader.asi`, built from the commit being accepted, and is
-  copied next to `Porsche.exe` in that copy.
+- The build under test is `dist/nfs5_track_loader.asi`, built from the commit being accepted. Copy it
+  and the matching `dist/nfs5_track_loader.toml` next to `Porsche.exe` in that copy.
 - The reference package is present in `<copy>/CustomTracks/` and passes the contract check:
   `cargo run -p nfs5-custom-tracks-cli -- check <copy>/CustomTracks --game <copy>` exits `0`.
 - `FEData/Data/nfs5.trk`, `SaveData/nfs5.trk`, the locale files, every `GameData/Track` file and the
@@ -91,15 +91,18 @@ Recorded once per session, verbatim:
 - Video settings: resolution from the table above, and the detail, texture, effects and mirror
   settings as the game displays them. The mirror is **enabled**. Values are copied into the run
   record; they are not changed between runs.
-- `nfs5_track_loader.ini` next to `Porsche.exe`:
-  - `Enabled = 1`, `InjectCatalogue = 1` for every run;
-  - `AccelerateRendering = 0` for the native baseline and `1` for explicit
-    experimental runs (including fallback tests); it is off by default;
-  - `MaterialTrace = 0` for all timing runs; capture material diagnostics
-    separately so synchronous trace writes do not affect the comparison;
-  - `LogLevel = 2` for the timing runs, because `LogLevel = 0` writes one line per track resource
-    request and distorts frame timing;
-  - `LogLevel = 0` only for the separate validation pass that checks resource serving.
+- `nfs5_track_loader.toml` next to `Porsche.exe`; the legacy `nfs5_track_loader.ini` is not read:
+  - `[loader]` sets `enabled = true` and `inject_catalogue = true` (both defaults) for every run;
+  - `[renderer]` sets `accelerate_rendering = false` (the default) for the native baseline and
+    `accelerate_rendering = true` for explicit experimental runs, including fallback tests;
+  - `[renderer]` keeps `material_trace = false` (the default) for all timing runs; capture material
+    diagnostics separately so synchronous trace writes do not affect the comparison;
+  - `[loader]` sets `log_level = 2` for timing runs instead of the default `1`, because
+    `log_level = 0` writes one line per track resource request and distorts frame timing;
+  - `[loader]` sets `log_level = 0` only for the separate validation pass that checks resource
+    serving;
+  - every other key keeps its default as documented in the
+    [README configuration](../README.md#configuration).
 - One game session per run. The log file `nfs5_track_loader.log` is copied out and cleared between
   runs so each run directory holds exactly one session log.
 
@@ -129,12 +132,12 @@ This means the hooks installed. For each timed run, retain the matching
 
 Each run is a separate session in the same installation copy, in this order:
 
-| Run | Renderer | AccelerateRendering | Purpose |
+| Run | Renderer | `renderer.accelerate_rendering` | Purpose |
 | --- | --- | --- | --- |
-| `baseline` | DX11, original driver | 0 | frame timing and images of the original rendering path |
-| `accelerated` | DX11, original driver | 1 | frame timing and images of the accelerated path |
-| `fallback` | alternate supported renderer | 1 | game rendering is preserved, circuit still listed and playable |
-| `serve` | DX11, original driver | 1 | `LogLevel = 0` trace of the resources the engine requests |
+| `baseline` | DX11, original driver | `false` | frame timing and images of the original rendering path |
+| `accelerated` | DX11, original driver | `true` | frame timing and images of the accelerated path |
+| `fallback` | alternate supported renderer | `true` | game rendering is preserved, circuit still listed and playable |
+| `serve` | DX11, original driver | `true` | `loader.log_level = 0` trace of the resources the engine requests |
 
 Repeat on DX11 with the package opted out. Compare against the native baseline.
 
@@ -219,7 +222,7 @@ Run artifacts are machine-specific and stay out of version control, under
 ```text
 system.txt            machine, driver, OS, display and game settings as recorded
 package.txt           manifest id and version, file list and SHA-256 per package file
-nfs5_track_loader.ini        the configuration used for this run
+nfs5_track_loader.toml       the configuration used for this run
 frames.csv            present log for the measured window
 screenshots/          four checkpoints, main and mirror
 nfs5_track_loader.log        loader log
@@ -240,10 +243,10 @@ Include the commit and package identity in the summary. Give each repeated run a
 1. Recreate the installation copy from the fixture and build the ASI from the commit under test.
 2. Hash the renderer DLL, catalogue, locale and `GameData/Track` files; run the contract check on the
    reference package.
-3. Write `system.txt`, `package.txt` and the `ini` for the run; start the session.
+3. Write `system.txt`, `package.txt` and the TOML configuration for the run; start the session.
 4. `baseline`: capture frames, drive two laps, capture images.
 5. `accelerated`: same settings and same car, capture frames, drive two laps, capture images.
 6. `fallback`: alternate renderer, confirm listing, playability and rendering.
-7. `serve`: `LogLevel = 0` session, collect the trace.
+7. `serve`: set `log_level = 0` under `[loader]`, then collect the trace.
 8. Re-hash the files from step 2 and compare.
 9. Fill `summary.md` for every run.

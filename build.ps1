@@ -46,8 +46,9 @@ try {
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     $asi = Join-Path $dist 'nfs5_track_loader.asi'
     Copy-Item (Join-Path $release 'nfs5_track_loader.dll') $asi -Force
-    $ini = Join-Path $dist 'nfs5_track_loader.ini'
-    Copy-Item (Join-Path $root 'examples\nfs5_track_loader.ini') $ini -Force
+    $config = Join-Path $dist 'nfs5_track_loader.toml'
+    Copy-Item (Join-Path $root 'examples\nfs5_track_loader.toml') $config -Force
+    Remove-Item (Join-Path $dist 'nfs5_track_loader.ini') -Force -ErrorAction SilentlyContinue
 
     $dump = & objdump.exe -f -p $asi
     if ($LASTEXITCODE -ne 0) {
@@ -69,6 +70,7 @@ try {
     if (Test-Path $sandbox) { Remove-Item -Recurse -Force $sandbox }
     New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
     Copy-Item (Join-Path $root 'examples\CustomTracks') $sandbox -Recurse
+    Copy-Item $config (Join-Path $sandbox 'nfs5_track_loader.toml') -Force
 
     $alphaTest = Join-Path $root 'target\layered-alpha-test.exe'
     & i686-w64-mingw32-g++.exe -std=c++20 -O2 -static -mstackrealign -msse2 -mfpmath=sse -DNOMINMAX `
@@ -93,8 +95,8 @@ try {
             throw "The smoke output does not contain '$expected'."
         }
     }
-    # A new process reloads the INI and repeats the same file-open checks with tracing.
-    Set-Content -LiteralPath (Join-Path $sandbox 'nfs5_track_loader.ini') -Value 'LogLevel = 0' -Encoding ascii
+    # A new process reloads the TOML and repeats the same file-open checks with tracing.
+    Set-Content -LiteralPath (Join-Path $sandbox 'nfs5_track_loader.toml') -Value @('[loader]', 'log_level = 0') -Encoding ascii
     $traceSmoke = & (Join-Path $release 'nfs5-asi-smoke.exe') $asi $sandbox
     if ($LASTEXITCODE -ne 0) { throw 'The traced ASI smoke test failed.' }
     $traceLog = Get-Content (Join-Path $sandbox 'nfs5_track_loader.log') -Raw

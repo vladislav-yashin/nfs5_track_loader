@@ -8,7 +8,7 @@
 //! can be diffed offline.
 //!
 //! The recorder is off by default and costs nothing when off: it exists only
-//! behind `MaterialTrace` in the configuration. It never allocates per call; ids
+//! behind `renderer.material_trace` in the configuration. It never allocates per call; ids
 //! index a fixed table, and anything outside it is counted instead.
 //!
 //! The text form is the contract. `Snapshot::render` writes it, `Snapshot::parse`
@@ -424,7 +424,7 @@ impl MaterialTrace {
     #[must_use]
     pub fn render_all(&self) -> String {
         let mut text = String::from(
-            "; material state summary, written continuously while MaterialTrace = 1\n\
+            "; material state summary, written continuously while material_trace = true\n\
              ; one section per race session; copy this file out of the game directory and\n\
              ; compare two sections, or two files, with the lap analyser\n",
         );

@@ -60,17 +60,19 @@ mod tests {
 
     #[test]
     fn renderer_requires_verified_game_file_layer_and_opt_in() {
-        let enabled = Config::parse("AccelerateRendering=1\nRendererPlugin=DX11Z.DLL");
+        let enabled = Config::parse(
+            "[renderer]\naccelerate_rendering = true\nrenderer_plugin = \"DX11Z.DLL\"\n",
+        );
         assert!(eligible(&enabled, true, true));
         assert!(!eligible(&enabled, false, true));
         assert!(!eligible(&enabled, true, false));
         assert!(!eligible(&Config::default(), true, true));
-        for setting in [
-            "Enabled=0",
-            "RendererPlugin=dx7z.dll",
-            "AccelerateRendering=0",
+        for text in [
+            "[loader]\nenabled = false\n\n[renderer]\naccelerate_rendering = true\n",
+            "[renderer]\naccelerate_rendering = true\nrenderer_plugin = \"dx7z.dll\"\n",
+            "[renderer]\naccelerate_rendering = false\n",
         ] {
-            let config = Config::parse(&format!("AccelerateRendering=1\n{setting}"));
+            let config = Config::parse(text);
             assert!(!eligible(&config, true, true));
         }
     }

@@ -1,0 +1,41 @@
+# NFS5 Track Loader default configuration.
+# Place this file next to Porsche.exe as nfs5_track_loader.toml.
+# The legacy nfs5_track_loader.ini file is not read.
+
+[loader]
+# When false, the loader only logs and installs nothing.
+enabled = true
+# Request a verified 28 MiB native arena for large tracks (stock: 24 MiB).
+expanded_track_arena = false
+# 0 trace, 1 info, 2 warnings, 3 errors, 4 silent; values are clamped to 0..4.
+log_level = 1
+# When false, keep the file layer but leave the catalogue untouched.
+inject_catalogue = true
+
+[renderer]
+# Enable the integrated renderer for packages that opt in.
+accelerate_rendering = false
+# "auto" selects the engine page automatically; an integer selects a page handle.
+acceleration_page = "auto"
+# Non-empty renderer plug-in the accelerated path waits for.
+renderer_plugin = "dx11z.dll"
+# Enable detailed renderer timing and the per-process diagnostics log.
+render_diagnostics = false
+# Write the material state traffic of the session.
+material_trace = false
+# Enable the bounded, observation-only pre-gather trace.
+pre_gather_trace = false
+# Opt in to the verified narrow native screen projection SIMD path.
+native_projection_simd = false
+# Visually replace only a complete verified queue (test-only in purpose).
+stock_vertex_preview = false
+# Show a bounded preview before driver append.
+stock_vertex_before_append = false
+# Sample wall time in unmodified renderer paths without the detailed gather trace.
+native_mesh_profile = false
+# Compare a bounded sample of native queue writes without replacing them.
+native_append_shadow = false
+# Opt in to the experimentally verified native queue fast path.
+native_append_fast = false
+# Compare stock and accelerated rendering in alternating time windows.
+native_append_ab = false
