@@ -1,7 +1,18 @@
 # NFS5 Track Loader
 
+[![Windows build and release](https://github.com/vladislav-yashin/nfs5_track_loader/actions/workflows/windows.yml/badge.svg)](https://github.com/vladislav-yashin/nfs5_track_loader/actions/workflows/windows.yml)
+
 An ASI plugin for installing additional tracks in Need for Speed: Porsche Unleashed with NFS5
 Enhanced. The Porsche Track Editor distribution profile packages circuits for this loader.
+
+## Requirements
+
+Use the USA PC v3.5 build of the game. Install
+[NFS5 Enhanced](https://github.com/iArtorias/nfs5_enhanced/releases) first.
+Before adding Track Loader, check that `nfs5_enhanced.asi` and
+[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) (`dinput.dll`)
+are both next to `Porsche.exe`. Install these dependencies separately and keep
+both files in place alongside `nfs5_track_loader.asi`.
 
 ## Status
 
@@ -49,11 +60,37 @@ loads the result in a 32-bit process and verifies the discovery log. It never st
 
 Output: `dist/nfs5_track_loader.asi` and the default `dist/nfs5_track_loader.toml`.
 
+## Packaging a release
+
+Run `./package.ps1` from a Git checkout with the build prerequisites above,
+MinGW-w64 14 and the Rust documentation component installed. The script exports
+the committed build inputs from HEAD, builds and tests them in a fresh directory
+under `.local/references/`, then verifies the unpacked files against SHA-256
+checksums. It uses the release documents in `docs/distribution/` from the working
+tree. Keep their version in sync with `$version` in the script.
+
+Distribute the versioned Windows ZIP and its matching `.zip.sha256` file from
+`dist/`. The ZIP includes the buildable source snapshot, installation guide,
+changelog and license notices. The standalone ASI and TOML used by the editor
+remain untouched. Staging directories can be removed after verification.
+
+GitHub Actions runs the Windows checks and uploads the ZIP and checksum as
+`windows-x86` on pushes to `master`, pull requests to `master` and manual runs.
+CI also runs the x86 workspace tests. Tests that require local game files stay
+ignored. The workflow pins Rust and verifies the WinLibs archive against its
+release SHA-256 before extraction.
+
+To publish a release, push a tag matching the package version with a leading
+`v` (for example, `v0.1.0-beta.1`). After the build passes, the release job
+checks the ZIP checksum and publishes both files with the packaged changelog.
+Tags with a prerelease suffix produce a GitHub prerelease.
+
 ## Runtime files
 
 Install `nfs5_track_loader.asi` from this project next to `Porsche.exe`.
 Keep Enhanced and the original driver in place. If upgrading from the two-module
-prototype, move `nfs5_external_track.asi` out of the game directory before starting.
+prototype or an earlier release, move `nfs5_external_track.asi` and
+`nfs5_custom_tracks.asi` out of the game directory before starting.
 The original FSH remains the GPU input. Large or rectangular textures can use
 a temporary, size-limited view for native rendering.
 
