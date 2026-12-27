@@ -19,7 +19,7 @@ pub const DEFAULT_PLUGIN: &str = "dx11z.dll";
 pub struct Config {
     /// When false the loader only logs and installs nothing.
     pub enabled: bool,
-    /// Opt in to a fixed 48 MiB native track arena in the verified game build.
+    /// Request a fixed 48 MiB native track arena in the verified game build.
     pub expanded_track_arena: bool,
     /// Same scale as NFS5 Enhanced: `0` trace, `1` info, `2` warnings, `3` errors, `4` silent.
     pub log_level: u8,
@@ -56,11 +56,11 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: true,
-            expanded_track_arena: false,
+            expanded_track_arena: true,
             log_level: 1,
             inject_catalogue: true,
             // Opt in only while visual fidelity and performance are unverified.
-            accelerate_rendering: false,
+            accelerate_rendering: true,
             acceleration_page: calls::Selection::All,
             material_trace: false,
             pre_gather_trace: false,
@@ -220,10 +220,10 @@ mod tests {
     fn expected_defaults() -> Config {
         Config {
             enabled: true,
-            expanded_track_arena: false,
+            expanded_track_arena: true,
             log_level: 1,
             inject_catalogue: true,
-            accelerate_rendering: false,
+            accelerate_rendering: true,
             acceleration_page: calls::Selection::All,
             material_trace: false,
             pre_gather_trace: false,
@@ -249,6 +249,15 @@ mod tests {
     #[test]
     fn the_example_toml_matches_the_defaults() {
         let text = include_str!("../../../examples/nfs5_track_loader.toml");
+        let table = text.parse::<toml::Table>().unwrap();
+        assert_eq!(
+            table["loader"]["expanded_track_arena"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            table["renderer"]["accelerate_rendering"].as_bool(),
+            Some(true)
+        );
         assert_eq!(Config::parse(text), expected_defaults());
     }
 
@@ -280,12 +289,12 @@ mod tests {
             r#"
 [loader]
 enabled = false
-expanded_track_arena = true
+expanded_track_arena = false
 log_level = 3
 inject_catalogue = false
 
 [renderer]
-accelerate_rendering = true
+accelerate_rendering = false
 acceleration_page = 42
 renderer_plugin = "dx7z.dll"
 render_diagnostics = true
@@ -305,10 +314,10 @@ native_append_ab = true
             config,
             Config {
                 enabled: false,
-                expanded_track_arena: true,
+                expanded_track_arena: false,
                 log_level: 3,
                 inject_catalogue: false,
-                accelerate_rendering: true,
+                accelerate_rendering: false,
                 acceleration_page: calls::Selection::Handle(42),
                 material_trace: true,
                 pre_gather_trace: true,

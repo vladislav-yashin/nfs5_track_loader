@@ -59,14 +59,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renderer_requires_verified_game_file_layer_and_opt_in() {
+    fn renderer_defaults_on_for_eligible_games() {
         let enabled = Config::parse(
             "[renderer]\naccelerate_rendering = true\nrenderer_plugin = \"DX11Z.DLL\"\n",
         );
         assert!(eligible(&enabled, true, true));
         assert!(!eligible(&enabled, false, true));
         assert!(!eligible(&enabled, true, false));
-        assert!(!eligible(&Config::default(), true, true));
+        assert!(eligible(&Config::default(), true, true));
         for text in [
             "[loader]\nenabled = false\n\n[renderer]\naccelerate_rendering = true\n",
             "[renderer]\naccelerate_rendering = true\nrenderer_plugin = \"dx7z.dll\"\n",

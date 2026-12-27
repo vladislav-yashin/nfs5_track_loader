@@ -27,12 +27,12 @@ The loader SHALL read its optional configuration from `nfs5_track_loader.toml` n
 
 ### Requirement: Loader settings table
 
-The optional `[loader]` table SHALL accept boolean `enabled` (default `true`), boolean `expanded_track_arena` (default `false`), integer `log_level` (default `1`, clamped to the range `0` to `4`) and boolean `inject_catalogue` (default `true`). Omitted keys SHALL keep their defaults.
+The optional `[loader]` table SHALL accept boolean `enabled` (default `true`), boolean `expanded_track_arena` (default `true`), integer `log_level` (default `1`, clamped to the range `0` to `4`) and boolean `inject_catalogue` (default `true`). Omitted keys SHALL keep their defaults.
 
 #### Scenario: Apply loader settings
 
-- **WHEN** the file sets `enabled = false`, `expanded_track_arena = true`, `log_level = 3` and `inject_catalogue = false`
-- **THEN** the loader is disabled, requests the expanded track arena, logs at warning level and does not inject catalogue records
+- **WHEN** the file sets `enabled = true`, `expanded_track_arena = false`, `log_level = 3` and `inject_catalogue = false`
+- **THEN** the loader stays enabled, retains the stock arena, logs at warning level and does not inject catalogue records
 
 #### Scenario: Clamp log level
 
@@ -46,7 +46,7 @@ The optional `[loader]` table SHALL accept boolean `enabled` (default `true`), b
 
 ### Requirement: Renderer activation settings
 
-The optional `[renderer]` table SHALL accept boolean `accelerate_rendering` (default `false`), `acceleration_page` (either the string `"auto"` or an integer page handle, default `"auto"`) and string `renderer_plugin` (default `"dx11z.dll"`). Omitted keys SHALL keep their defaults.
+The optional `[renderer]` table SHALL accept boolean `accelerate_rendering` (default `true`), `acceleration_page` (either the string `"auto"` or an integer page handle, default `"auto"`) and string `renderer_plugin` (default `"dx11z.dll"`). Omitted keys SHALL keep their defaults.
 
 #### Scenario: Enable acceleration
 
@@ -57,6 +57,11 @@ The optional `[renderer]` table SHALL accept boolean `accelerate_rendering` (def
 
 - **WHEN** `acceleration_page = "auto"` or the key is omitted
 - **THEN** the loader selects the acceleration page automatically
+
+#### Scenario: Explicitly disable acceleration
+
+- **WHEN** the renderer table sets `accelerate_rendering = false`
+- **THEN** acceleration stays disabled even for eligible packages
 
 ### Requirement: Renderer diagnostic switches
 
@@ -92,7 +97,7 @@ When a known setting has the wrong TOML type or an unsupported value, the loader
 
 ### Requirement: Shipped default configuration
 
-The distribution SHALL include `nfs5_track_loader.toml` with values matching the documented defaults, in place of `nfs5_track_loader.ini`. The build script and passive smoke test SHALL use the TOML file.
+The distribution SHALL include `nfs5_track_loader.toml` with `expanded_track_arena` and `accelerate_rendering` explicitly set to `true` and all other values matching the documented defaults, in place of `nfs5_track_loader.ini`. The build script and passive smoke test SHALL use the TOML file.
 
 #### Scenario: Build distribution
 

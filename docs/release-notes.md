@@ -1,5 +1,11 @@
 # Release notes
 
+## Large track defaults
+
+The loader and release TOML now enable the 48 MiB track arena and DX11 acceleration
+for eligible packages by default. Existing configurations with explicit `false` values
+keep those settings. Remove the overrides or set them to `true` to adopt the new defaults.
+
 ## TOML loader configuration, 2026-12-20
 
 The loader now reads optional `nfs5_track_loader.toml` next to `Porsche.exe` and no longer reads the

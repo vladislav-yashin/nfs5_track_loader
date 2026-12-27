@@ -46,10 +46,10 @@ Install or upgrade
 Optional settings
 -----------------
 Edit the supplied TOML and restart the game after each change.
-For large tracks such as Nord Eifel, set expanded_track_arena = true under
-[loader] to request 48 MiB instead of the stock 24 MiB.
-For DX11 acceleration, set accelerate_rendering = true under [renderer].
-Both settings default to false. Packages can opt out of acceleration.
+The loader requests a 48 MiB arena and enables DX11 acceleration for eligible
+packages by default. Existing configurations keep explicit values. To use
+both defaults, set expanded_track_arena = true under [loader] and
+accelerate_rendering = true under [renderer]. Set either to false to opt out.
 Leave experimental diagnostics at their defaults for normal play.
 
 Removal

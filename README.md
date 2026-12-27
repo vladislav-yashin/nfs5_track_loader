@@ -123,12 +123,12 @@ key and its default value is listed below.
 ```toml
 [loader]
 enabled = true
-expanded_track_arena = false
+expanded_track_arena = true
 log_level = 1
 inject_catalogue = true
 
 [renderer]
-accelerate_rendering = false
+accelerate_rendering = true
 acceleration_page = "auto"
 renderer_plugin = "dx11z.dll"
 render_diagnostics = false
@@ -148,8 +148,10 @@ Table and key names are case-sensitive. Omitted keys keep their defaults. Boolea
 or an integer page handle; and `renderer_plugin` must be a non-empty string. A wrong value affects
 only its own key, while a malformed TOML document falls back to all defaults.
 
-Accelerated rendering is opt-in: set `accelerate_rendering = true` under `[renderer]` and restart
-the game. A package can opt out with `"accelerate_rendering": false` in its manifest.
+DX11 acceleration is enabled by default for eligible packages. Set `accelerate_rendering = false`
+under `[renderer]` to disable it globally. A package can opt out with `"accelerate_rendering": false`
+in its manifest. Existing TOML files keep explicit values. To use the new defaults, remove either
+override or set it to `true` and restart the game.
 
 ### File layer
 
@@ -189,12 +191,10 @@ See [AGENTS.md](AGENTS.md) for workflow and provenance rules.
 
 ### Large custom tracks
 
-If a large track cannot load with the stock 24 MiB native track arena, set
-`expanded_track_arena = true` under `[loader]` in `nfs5_track_loader.toml` and restart the game.
-The loader requests 48 MiB on the verified executable before the arena exists.
-It does not replace or modify Porsche.exe on disk. The default is off; set the
-option back to `false` and restart to restore stock behavior. This is separate from
-the accelerated renderer's texture budget.
+The loader requests a 48 MiB native track arena by default on the verified executable.
+It leaves Porsche.exe unchanged on disk. To restore the stock 24 MiB arena, set
+`expanded_track_arena = false` under `[loader]` and restart the game.
+The accelerated renderer has a separate texture budget.
 
 ### Render diagnostics
 

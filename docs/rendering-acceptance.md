@@ -93,8 +93,8 @@ Recorded once per session, verbatim:
   record; they are not changed between runs.
 - `nfs5_track_loader.toml` next to `Porsche.exe`; the legacy `nfs5_track_loader.ini` is not read:
   - `[loader]` sets `enabled = true` and `inject_catalogue = true` (both defaults) for every run;
-  - `[renderer]` sets `accelerate_rendering = false` (the default) for the native baseline and
-    `accelerate_rendering = true` for explicit experimental runs, including fallback tests;
+  - `[renderer]` sets `accelerate_rendering = false` for the native baseline and
+    `accelerate_rendering = true` (the default) for accelerated runs, including fallback tests;
   - `[renderer]` keeps `material_trace = false` (the default) for all timing runs; capture material
     diagnostics separately so synchronous trace writes do not affect the comparison;
   - `[loader]` sets `log_level = 2` for timing runs instead of the default `1`, because

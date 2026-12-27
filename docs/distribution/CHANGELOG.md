@@ -2,8 +2,8 @@
 
 - Install multiple schema 1 track packages under `CustomTracks`. The loader supports circuit and sprint selection, package names, optional skies and separate records by profile and race variant.
 - Preserve existing catalogue entries when a package is already registered. A new track can add its first saved entry.
-- Use a single 32-bit ASI for loading and optional DX11 acceleration. The integrated renderer supports HD textures, rear views and layered transparency. Native rendering remains the default.
-- Enable the 48 MiB arena for repeated loads of large tracks such as Nord Eifel. This replaces the earlier 28 MiB option and remains off by default.
+- Enable DX11 acceleration by default for eligible packages. The integrated renderer supports HD textures, rear views and layered transparency.
+- Request the 48 MiB arena by default for large tracks such as Nord Eifel. Both settings respect explicit overrides in existing TOML files.
 
 ## Upgrading
 
