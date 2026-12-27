@@ -5,14 +5,25 @@
 An ASI plugin for installing additional tracks in Need for Speed: Porsche Unleashed with NFS5
 Enhanced. The Porsche Track Editor distribution profile packages circuits for this loader.
 
+**[Download the latest prerelease for Windows (v0.1.0-beta.1, ZIP)](https://github.com/vladislav-yashin/nfs5_track_loader/releases/download/v0.1.0-beta.1/nfs5_track_loader-v0.1.0-beta.1-win32.zip)** · [Release notes and checksum](https://github.com/vladislav-yashin/nfs5_track_loader/releases/tag/v0.1.0-beta.1)
+
 ## Requirements
 
-Use the USA PC v3.5 build of the game. Install
-[NFS5 Enhanced](https://github.com/iArtorias/nfs5_enhanced/releases) first.
-Before adding Track Loader, check that `nfs5_enhanced.asi` and
-[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) (`dinput.dll`)
-are both next to `Porsche.exe`. Install these dependencies separately and keep
-both files in place alongside `nfs5_track_loader.asi`.
+Use the **USA PC v3.5** version of the game. Install [NFS5 Enhanced](https://github.com/iArtorias/nfs5_enhanced/releases)
+and [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) first.
+Check that `nfs5_enhanced.asi` and `dinput.dll` are both next to `Porsche.exe`.
+
+## Installation for players
+
+1. Close the game and unzip the download. Copy `nfs5_track_loader.asi` and
+   `nfs5_track_loader.toml` into the folder containing `Porsche.exe`.
+   If upgrading, keep your existing TOML and move any old `nfs5_custom_tracks.asi`
+   and `nfs5_external_track.asi` out of the game folder.
+2. Download a compatible track separately. Extract it into the game's `CustomTracks`
+   folder so the manifest is at `CustomTracks\my_track\manifest.json`, where
+   `my_track` is the track's folder name.
+3. Start the game and select the new track from the circuit list. If it is missing,
+   check `nfs5_track_loader.log` next to `Porsche.exe`.
 
 ## Status
 
