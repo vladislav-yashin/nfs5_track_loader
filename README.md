@@ -5,7 +5,7 @@
 An ASI plugin for installing additional tracks in Need for Speed: Porsche Unleashed with NFS5
 Enhanced. The Porsche Track Editor distribution profile packages circuits for this loader.
 
-**[Download the latest prerelease for Windows (v0.1.0-beta.1, ZIP)](https://github.com/vladislav-yashin/nfs5_track_loader/releases/download/v0.1.0-beta.1/nfs5_track_loader-v0.1.0-beta.1-win32.zip)** · [Release notes and checksum](https://github.com/vladislav-yashin/nfs5_track_loader/releases/tag/v0.1.0-beta.1)
+**[Download the latest prerelease for Windows (v0.1.0-beta.2, ZIP)](https://github.com/vladislav-yashin/nfs5_track_loader/releases/download/v0.1.0-beta.2/nfs5_track_loader-v0.1.0-beta.2-win32.zip)** · [Release notes and checksum](https://github.com/vladislav-yashin/nfs5_track_loader/releases/tag/v0.1.0-beta.2)
 
 ## Requirements
 
@@ -92,7 +92,7 @@ ignored. The workflow pins Rust and verifies the WinLibs archive against its
 release SHA-256 before extraction.
 
 To publish a release, push a tag matching the package version with a leading
-`v` (for example, `v0.1.0-beta.1`). After the build passes, the release job
+`v` (for example, `v0.1.0-beta.2`). After the build passes, the release job
 checks the ZIP checksum and publishes both files with the packaged changelog.
 Tags with a prerelease suffix produce a GitHub prerelease.
 

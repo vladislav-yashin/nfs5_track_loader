@@ -1,4 +1,4 @@
-NFS5 Track Loader v0.1.0-beta.1 for Windows x86
+NFS5 Track Loader v0.1.0-beta.2 for Windows x86
 ================================================
 
 Requirements

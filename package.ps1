@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = $PSScriptRoot
-$version = '0.1.0-beta.1'
+$version = '0.1.0-beta.2'
 $name = "nfs5_track_loader-v$version-win32"
 Push-Location $root
 try {
